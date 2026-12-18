@@ -1,0 +1,367 @@
+"""Private mission routes are opt-in and loopback-only, even if Flask is public."""
+import ipaddress
+import json
+import math
+import os
+import threading
+import time
+import urllib.parse
+from functools import lru_cache
+from pathlib import Path
+
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for, send_from_directory
+
+bp = Blueprint("christmas", __name__)
+
+
+def local_access():
+    try:
+        return bool(current_app.config.get("CHRISTMAS_HUNT_LOCAL")) and ipaddress.ip_address(request.remote_addr).is_loopback
+    except ValueError:
+        return False
+
+
+COOKIE = "christmas_preview"
+COOKIE_DAYS = 14
+_attempts = {"failures": 0, "locked_until": 0.0}
+_attempt_lock = threading.Lock()
+
+
+def configure(app):
+    """Read optional private-preview settings from the environment. Fails closed if incomplete."""
+    from . import pack
+    config = app.config
+    config.setdefault("CHRISTMAS_PREVIEW_HASH", os.environ.get("CHRISTMAS_PREVIEW_HASH", ""))
+    config.setdefault("CHRISTMAS_SECRET_KEY", os.environ.get("CHRISTMAS_SECRET_KEY", ""))
+    if config["CHRISTMAS_PREVIEW_HASH"] and len(config["CHRISTMAS_SECRET_KEY"]) < 32:
+        config["CHRISTMAS_PREVIEW_HASH"] = ""      # a weak/missing signing key leaves the preview closed
+    if config["CHRISTMAS_PREVIEW_HASH"] and not config.get("CHRISTMAS_PRIVATE_DIR"):
+        try:
+            root = pack.prepare()
+        except pack.PackError:
+            root = None
+        if root:
+            config["CHRISTMAS_PRIVATE_DIR"] = root
+
+
+bp.record_once(lambda state: configure(state.app))
+
+
+def preview_mode():
+    return bool(current_app.config.get("CHRISTMAS_PREVIEW_HASH")) and not current_app.config.get("CHRISTMAS_HUNT_LOCAL")
+
+
+def _signer():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(current_app.config["CHRISTMAS_SECRET_KEY"], salt="christmas-preview-v1")
+
+
+def preview_authorized():
+    token = request.cookies.get(COOKIE)
+    if not token:
+        return False
+    try:
+        return _signer().loads(token, max_age=COOKIE_DAYS * 86400) == "ok"
+    except Exception:
+        return False
+
+
+def authorized():
+    if current_app.config.get("CHRISTMAS_HUNT_LOCAL"):
+        return local_access() and request.host.split(":")[0] in {"localhost", "127.0.0.1", "["}
+    return preview_mode() and preview_authorized()
+
+
+def same_origin():
+    origin = request.headers.get("Origin")
+    return origin is None or urllib.parse.urlparse(origin).netloc == request.host
+
+
+@bp.before_app_request
+def protect_static_game_files():
+    if request.path.startswith("/static/christmas/") and not authorized():
+        abort(404)
+
+
+@bp.before_request
+def protect_private_campaign():
+    if request.endpoint in {"christmas.login", "christmas.logout"} and preview_mode():
+        return None
+    if not authorized():
+        if preview_mode():
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Sign in required."}), 401
+            if request.method == "GET" and request.path == "/christmas":
+                return redirect(url_for("christmas.login"), 303)
+        abort(404)
+    # Do not trust forwarded headers for local access. A plain public deployment stays closed.
+    if request.method == "POST" and not same_origin():
+        abort(403)
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Private preview</title><style>
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#0f2a24;color:#f6f1de;font-family:system-ui,sans-serif}
+form{width:min(340px,86vw);display:grid;gap:14px;text-align:center}h1{font:normal 28px Georgia,serif;margin:0}
+input,button{font:inherit;font-size:18px;padding:14px;border-radius:12px;border:0}button{background:#e0a33a;font-weight:700}
+p{margin:0;color:#f0b8aa;min-height:1.2em;font-size:14px}</style></head><body>
+<form method="post" action="/christmas/login" autocomplete="off"><h1>🎄 Private preview</h1>
+<input type="password" name="password" placeholder="Password" autofocus required autocomplete="current-password" aria-label="Password">
+<button type="submit">Enter</button><p role="alert">{message}</p></form></body></html>"""
+
+
+@bp.route("/christmas/login", methods=["GET", "POST"])
+def login():
+    from werkzeug.security import check_password_hash
+    if request.method == "GET":
+        return LOGIN_PAGE.replace("{message}", "")
+    now = time.time()
+    with _attempt_lock:
+        if now < _attempts["locked_until"]:
+            return LOGIN_PAGE.replace("{message}", "Too many attempts. Wait a minute."), 429
+    supplied = request.form.get("password", "")[:200]
+    if check_password_hash(current_app.config["CHRISTMAS_PREVIEW_HASH"], supplied):
+        with _attempt_lock:
+            _attempts["failures"] = 0
+        response = redirect(url_for("christmas.game"), 303)
+        secure = request.headers.get("X-Forwarded-Proto", request.scheme) == "https"
+        response.set_cookie(COOKIE, _signer().dumps("ok"), max_age=COOKIE_DAYS * 86400, httponly=True,
+                            secure=secure, samesite="Lax", path="/")
+        return response
+    with _attempt_lock:
+        _attempts["failures"] += 1
+        if _attempts["failures"] >= 5:
+            _attempts.update(failures=0, locked_until=now + 60)
+    time.sleep(0.8)
+    return LOGIN_PAGE.replace("{message}", "That is not it."), 401
+
+
+@bp.post("/christmas/logout")
+def logout():
+    response = redirect(url_for("christmas.login"), 303)
+    response.delete_cookie(COOKIE, path="/")
+    return response
+
+
+@bp.after_request
+def private_headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    return response
+
+
+def private_root():
+    return Path(current_app.config.get("CHRISTMAS_PRIVATE_DIR", Path(current_app.root_path) / ".private"))
+
+
+def private_data():
+    """Legacy single-mission scenario (the original CH-01 regression chapter)."""
+    try:
+        return _read_data(str(private_root()))
+    except (FileNotFoundError, json.JSONDecodeError):
+        abort(503, "Private mission files are unavailable. Build them locally first.")
+
+
+@lru_cache(maxsize=4)
+def _read_data(directory):
+    root = Path(directory)
+    return (json.loads((root / "mission.json").read_text(encoding="utf-8")),
+            json.loads((root / "graph.json").read_text(encoding="utf-8")))
+
+
+@lru_cache(maxsize=4)
+def _read_campaign(directory, stamp):
+    from .campaign import load_campaign
+    return load_campaign(directory)
+
+
+def campaign_pack():
+    """The requested campaign pack, or None for the legacy scenario."""
+    from .campaign import CampaignError, campaign_directory
+    campaign_id = request.args.get("campaign")
+    if not campaign_id:
+        return None, private_root()
+    try:
+        directory = campaign_directory(private_root(), campaign_id)
+        stamp = max(p.stat().st_mtime_ns for p in [directory/"campaign.json", directory/"geography.json", *(directory/"missions").glob("*.json")])
+        return _read_campaign(str(directory), stamp), directory
+    except (CampaignError, FileNotFoundError, json.JSONDecodeError, KeyError, ValueError):
+        abort(404 if not (private_root()/"campaigns").exists() else 503, "Campaign files are unavailable.")
+
+
+def active_scope():
+    """(mission, graph, directory, pack) for the legacy chapter or one campaign mission."""
+    from .campaign import mission_by_id
+    pack, directory = campaign_pack()
+    if pack is None:
+        mission, graph = private_data()
+        return mission, graph, directory, None
+    mission = mission_by_id(pack, request.args.get("mission", "")) if request.args.get("mission") else None
+    if request.args.get("mission") and mission is None:
+        abort(404)
+    return mission, pack["graph"], directory, pack
+
+
+@bp.get("/christmas")
+def game():
+    return render_template("christmas.html")
+
+
+@bp.get("/api/christmas/campaign")
+def campaign_index():
+    """Ordered ids and characters only: no clue, destination or arrival content."""
+    pack, _ = campaign_pack()
+    if pack is None:
+        abort(404)
+    c = pack["campaign"]
+    return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": [m["id"] for m in pack["missions"]],
+                    "start": {"name": pack["geography"]["stops"][c["startStop"]]["name"], "node": pack["geography"]["stops"][c["startStop"]]["node"]},
+                    "characters": c.get("characters", {}), "complete": bool(c.get("complete", False)),
+                    "unlocks": c.get("unlocks", {}), "version": 1})
+
+
+@bp.get("/api/christmas/mission")
+def mission():
+    from .campaign import public_mission
+    data, graph, _, pack = active_scope()
+    if pack is not None:
+        if data is None:
+            abort(400, "A mission id is required.")
+        return jsonify({**public_mission(pack, data), "roadsideEvents": projected_events(data.get("roadsideEvents", []), graph)})
+    return jsonify({"id": data["id"], "title": data["title"], "clue": data["clue"],
+                    "start": data["start"], "arrivalNode": data["destination"]["node"],
+                    "arrivalPoint": data["destination"].get("worldPoint", graph["nodes"][data["destination"]["node"]]),
+                    "arrivalTolerance": data["arrivalTolerance"], "hint": data.get("hint", ""),
+                    "graphVersion": data.get("graphVersion", 1),
+                    "drivingDefaults": data.get("drivingDefaults", {}), "missionNumber": data.get("missionNumber", 1), "campaignId": data.get("campaignId", "christmas-2026"),
+                    "transmission": data.get("transmission", {}),
+                    "roadsideEvents": projected_events(data.get("roadsideEvents", []), graph)})
+
+
+@bp.get('/api/christmas/discovery')
+def discovery():
+    from .campaign import future_hidden
+    from .discovery import public_locations
+    mission, graph, directory, pack = active_scope()
+    if pack is not None and mission is None:
+        abort(400, "A mission id is required.")
+    try:
+        data = json.loads((directory/'discovery.json').read_text(encoding='utf-8'))
+    except (FileNotFoundError, json.JSONDecodeError):
+        data = {}
+    hidden = future_hidden(pack, mission) if pack is not None else []
+    return jsonify({"schemaVersion":1, "locations":public_locations(data.get('locations', []), mission, graph, hidden)})
+
+
+def projected_events(events, graph):
+    result = []
+    for event in events:
+        item = dict(event)
+        if isinstance(item.get("center"), dict) and {"lat", "lng"} <= item["center"].keys():
+            lat, lon = graph["origin"]
+            item["center"] = [(item["center"]["lng"]-lon)*111320*math.cos(math.radians(lat)),
+                              -(item["center"]["lat"]-lat)*111320]
+        result.append(item)
+    return result
+
+
+@bp.get('/api/christmas/media/<path:filename>')
+def private_media(filename):
+    _, directory = campaign_pack()
+    return send_from_directory(directory/"media", filename)
+
+
+@bp.get('/api/christmas/aerial/<int(signed=True):x>/<int(signed=True):z>.jpg')
+def aerial_tile(x, z):
+    from .aerial import cached_tile
+    _, graph, directory, _ = active_scope()
+    try:
+        path = cached_tile(directory, graph, x, z)
+        return send_file(path, mimetype='image/jpeg')
+    except Exception:
+        return jsonify({"error": "Aerial imagery unavailable; Cartoon World remains available."}), 503
+
+
+@bp.get("/api/christmas/roads")
+def roads():
+    _, graph, _, _ = active_scope()
+    # No home address, input geocode, destination name or coordinates in labels.
+    return jsonify({k: graph[k] for k in ("schemaVersion", "nodes", "edges", "restrictions", "buildings", "source", "license", "attributionUrl")})
+
+
+def permitted_turn(incoming, outgoing, restrictions):
+    if incoming is None:
+        return True
+    for rule in restrictions:
+        if rule.get("active") is False:
+            continue
+        if rule["via"] != outgoing["from"] or rule["fromWay"] != incoming["wayId"]:
+            continue
+        same_target = rule["toWay"] == outgoing["wayId"]
+        is_uturn = incoming["from"] == outgoing["to"]
+        if rule["type"] == "no_u_turn" and same_target and is_uturn:
+            return False
+        if rule["type"].startswith("only_") and not same_target:
+            return False
+        if rule["type"].startswith("no_") and rule["type"] != "no_u_turn" and same_target:
+            return False
+    return True
+
+
+def validate_journey(mission, graph, path):
+    if not isinstance(path, list) or not path or len(path) > 20000:
+        return False
+    edges = {edge["id"]: edge for edge in graph["edges"]}
+    node, previous = mission["start"]["node"], None
+    for edge_id in path:
+        edge = edges.get(edge_id) if isinstance(edge_id, str) else None
+        if not edge or edge["from"] != node or not permitted_turn(previous, edge, graph["restrictions"]):
+            return False
+        node, previous = edge["to"], edge
+    return node == mission["destination"]["node"]
+
+
+def validate_fragments(mission, graph, journey):
+    if not isinstance(journey, list) or not journey or len(journey)>20000:
+        return False
+    edges = {e['id']: e for e in graph['edges']}
+    previous, end = None, 0
+    for fragment in journey:
+        if not isinstance(fragment, dict):
+            return False
+        edge = edges.get(fragment.get('edgeId')) if isinstance(fragment.get('edgeId'), str) else None
+        a, b = fragment.get('start'), fragment.get('end')
+        if not edge or any(type(n) not in (int, float) or not math.isfinite(n) for n in (a,b)):
+            return False
+        if a < 0 or b < a or b > edge['length']+.01:
+            return False
+        if previous is None:
+            if edge['from'] != mission['start']['node'] or a>.02:
+                return False
+        else:
+            same = edge['id']==previous['id'] and abs(a-end)<.02
+            join = end>=previous['length']-.02 and a<.02 and previous['to']==edge['from'] and permitted_turn(previous,edge,graph['restrictions'])
+            reverse = edge['from']==previous['to'] and edge['to']==previous['from'] and edge['wayId']==previous['wayId'] and abs(a+end-edge['length'])<.05
+            if not (same or join or reverse):
+                return False
+        previous, end = edge, b
+    return end>=previous['length']-.02 and previous['to']==mission['destination']['node']
+
+
+@bp.post("/api/christmas/complete")
+def complete():
+    from .campaign import arrival_payload
+    mission, graph, _, pack = active_scope()
+    body = request.get_json(silent=True) or {}
+    if pack is not None and mission is None:
+        abort(400, "A mission id is required.")
+    if not isinstance(body, dict) or not (validate_fragments(mission, graph, body.get("journey")) if 'journey' in body else validate_journey(mission, graph, body.get("path"))):
+        return jsonify({"error": "Drive along the connected roads to reach the destination."}), 400
+    if pack is not None:
+        return jsonify(arrival_payload(pack, mission))
+    return jsonify({"destinationName": mission["destination"]["name"],
+                    "memory": mission["memoryReveal"], "reward": mission["reward"],
+                    "nextMission": mission.get("nextMission")})

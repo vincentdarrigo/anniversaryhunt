@@ -4,3 +4,8 @@ __pycache__/
 venv/
 .venv/
 notes.txt
+
+# Private Christmas Hunt data, packs, saves and evidence must never be committed.
+.private/
+private-evidence/
+christmas-pack-*.b64

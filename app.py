@@ -2,8 +2,11 @@ from flask import Flask, render_template, jsonify, send_from_directory
 import os
 import pandas as pd
 from io import StringIO
+from christmas.web import bp as christmas_blueprint
 
 app = Flask(__name__)
+# Private Christmas preview: closed unless CHRISTMAS_PREVIEW_HASH and CHRISTMAS_SECRET_KEY are configured.
+app.register_blueprint(christmas_blueprint)
 
 # Load and clean the CSV
 with open("Anniversary.csv", "rb") as f:

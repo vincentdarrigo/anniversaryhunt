@@ -1,0 +1,224 @@
+import * as THREE from '/static/vendor/three/three.module.js';
+import {pointAt} from './road-engine.js';
+
+// All scenery is temporary procedural artwork. The roads themselves are the
+// exact OSM polylines; houses follow OSM footprint bounding boxes, not imagery.
+export class MiniatureWorld {
+  constructor(element,labels,graph) {
+    this.element=element;this.labels=labels;this.graph=graph;
+    this.scene=new THREE.Scene();this.scene.background=new THREE.Color('#c4d9b5');
+    this.style='cartoon';this.roadGroup=new THREE.Group();this.townGroup=new THREE.Group();this.aerialGroup=new THREE.Group();
+    this.scene.add(this.roadGroup,this.townGroup,this.aerialGroup);this.aerialGroup.visible=false;this.aerialTiles=new Map();this.aerialQueue=[];this.aerialActive=0;
+    this.renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
+    this.renderer.setClearColor('#c4d9b5');this.renderer.shadowMap.enabled=true;
+    this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace=THREE.SRGBColorSpace;
+    element.appendChild(this.renderer.domElement);
+    this.camera=new THREE.OrthographicCamera(-200,200,160,-160,1,1600);
+    this.northArrow=document.querySelector('.compass span');
+    this.target=new THREE.Vector3();this.follow=new THREE.Vector3();this.first=true;
+    this.scene.add(new THREE.HemisphereLight('#fff9df','#719b71',2.6));
+    const sun=new THREE.DirectionalLight('#fff0d2',3.1);sun.position.set(-150,350,100);
+    this.scene.add(sun);
+    const ground=new THREE.Mesh(new THREE.PlaneGeometry(24000,24000),this.mat('#b8ce9f'));
+    ground.rotation.x=-Math.PI/2;ground.position.y=-.15;this.scene.add(ground);this.ground=ground;
+    this.buildRoads();this.buildTown();this.car=this.makeCar();this.car.scale.setScalar(1.8);this.scene.add(this.car);
+    this.makeLabels();new ResizeObserver(()=>this.resize()).observe(element);this.resize();
+  }
+  mat(color) {return new THREE.MeshStandardMaterial({color,roughness:1,metalness:0});}
+  box(w,h,d,color,x=0,y=0,z=0) {
+    const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),this.mat(color));
+    mesh.position.set(x,y,z);return mesh;
+  }
+  buildRoads() {
+    const surface=[],curb=[],line=[];const seen=new Set();this.roadCenters=[];
+    const ribbon=(array,a,b,width,y)=>{
+      const dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz);if(!len)return;
+      const ox=-dz/len*width/2,oz=dx/len*width/2;
+      const p=[[a[0]+ox,y,a[1]+oz],[a[0]-ox,y,a[1]-oz],[b[0]+ox,y,b[1]+oz],[b[0]-ox,y,b[1]-oz]];
+      for(const i of [0,1,2,2,1,3])array.push(...p[i]);
+    };
+    for(const edge of this.graph.edges) {
+      const key=[edge.from,edge.to].sort().join(':')+edge.wayId;if(seen.has(key))continue;seen.add(key);
+      const major=['primary','secondary','tertiary'].includes(edge.kind),width=major?13:edge.kind==='service'?8:10;
+      for(let i=1;i<edge.points.length;i++) {
+        const a=edge.points[i-1],b=edge.points[i];ribbon(curb,a,b,width+3,.01);ribbon(surface,a,b,width,.04);
+        const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+        if(len>5 && edge.kind!=='service') for(let p=2;p<len-2;p+=10) {
+          const q=Math.min(p+4,len-2),point=t=>[a[0]+(b[0]-a[0])*t/len,a[1]+(b[1]-a[1])*t/len];
+          ribbon(line,point(p),point(q),.28,.07);
+        }
+      }
+      this.roadCenters.push({edge,point:pointAt(edge,edge.length/2).point});
+    }
+    for(const [vertices,color] of [[curb,'#e6d9b9'],[surface,'#78877c'],[line,'#f7ecc4']]) {
+      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geo.computeVertexNormals();
+      this.roadGroup.add(new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,roughness:1,side:THREE.DoubleSide})));
+    }
+    // Intersection pads close the gaps between differently oriented ribbons.
+    const points=Object.values(this.graph.nodes),geo=new THREE.CylinderGeometry(5,5,.08,12);
+    const joints=new THREE.InstancedMesh(geo,this.mat('#78877c'),points.length);
+    const dummy=new THREE.Object3D();points.forEach((p,i)=>{dummy.position.set(p[0],.03,p[1]);dummy.updateMatrix();joints.setMatrixAt(i,dummy.matrix);});
+    this.roadGroup.add(joints);
+  }
+  buildTown() {
+    const buildings=this.graph.buildings;
+    const walls=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),this.mat('#f3e4b7'),buildings.length);
+    const roofs=new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,4),this.mat('#b87561'),buildings.length);
+    const dummy=new THREE.Object3D(),colors=['#efd9b7','#e8d6b9','#d5dfc6','#efcbb6','#e5d9bc'];
+    buildings.forEach((b,i)=>{
+      const height=b.commercial?7:5+(i%4);
+      dummy.position.set(b.x,height/2,b.z);dummy.rotation.set(0,0,0);dummy.scale.set(b.width,height,b.depth);dummy.updateMatrix();walls.setMatrixAt(i,dummy.matrix);
+      walls.setColorAt(i,new THREE.Color(colors[i%colors.length]));
+      dummy.position.y=height+2;dummy.rotation.y=Math.PI/4;dummy.scale.set(b.width*.8,4,b.depth*.8);dummy.updateMatrix();roofs.setMatrixAt(i,dummy.matrix);
+    });this.townGroup.add(walls,roofs);
+    const trees=[];
+    for(let i=0;i<this.roadCenters.length;i++) {
+      const {edge}=this.roadCenters[i];
+      for(let j=1;j<edge.points.length;j++) {
+        const a=edge.points[j-1],b=edge.points[j],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+        for(let d=20;d<len-10;d+=45) {
+          const ox=-(b[1]-a[1])/len*19,oz=(b[0]-a[0])/len*19;
+          trees.push([a[0]+(b[0]-a[0])*d/len+ox,a[1]+(b[1]-a[1])*d/len+oz]);
+        }
+      }
+    }
+    const crowns=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(5,0),this.mat('#668e60'),trees.length);
+    const trunks=new THREE.InstancedMesh(new THREE.CylinderGeometry(.7,1,6,5),this.mat('#a48760'),trees.length);
+    trees.forEach((p,i)=>{dummy.position.set(p[0],8,p[1]);dummy.rotation.set(0,i,0);dummy.scale.set(1,1.3,1);dummy.updateMatrix();crowns.setMatrixAt(i,dummy.matrix);dummy.position.y=3;dummy.scale.set(1,1,1);dummy.updateMatrix();trunks.setMatrixAt(i,dummy.matrix);});
+    this.townGroup.add(crowns,trunks);
+  }
+  makeCar() {
+    const car=new THREE.Group();
+    car.add(this.box(7,2.1,12,'#f22b96',0,2.1,0),this.box(7.1,.5,8,'#ff68b6',0,3.3,1));
+    car.add(this.box(5.8,1.3,4.1,'#334d48',0,3.6,0));
+    car.add(this.box(6,2,.32,'#c5e8de',0,4.5,-2.2));
+    car.add(this.box(6,.35,2.1,'#f7ddbd',0,5,1.5)); // Del Sol targa bar
+    car.add(this.box(6.6,.5,.6,'#e9d5ad',0,1.7,-6.1),this.box(6.6,.5,.6,'#e9d5ad',0,1.7,6.1));
+    for(const x of [-3.6,3.6])for(const z of [-3.8,3.8]) {
+      const wheel=new THREE.Mesh(new THREE.CylinderGeometry(1.4,1.4,.8,10),this.mat('#304641'));
+      wheel.rotation.z=Math.PI/2;wheel.position.set(x,1.4,z);car.add(wheel);
+      const hub=new THREE.Mesh(new THREE.CylinderGeometry(.65,.65,.86,10),this.mat('#d5d8cc'));hub.rotation.z=Math.PI/2;hub.position.copy(wheel.position);car.add(hub);
+    }
+    for(const x of [-2.1,2.1]) {
+      car.add(this.box(1.7,.7,.2,'#fff3b8',x,2.5,-6.05));
+      car.add(this.box(1.7,.6,.2,'#a02d32',x,2.5,6.05));
+    }
+    // Tiny driver and a Santa hat: deliberately temporary, no personal likeness.
+    const head=new THREE.Mesh(new THREE.SphereGeometry(.95,8,6),this.mat('#efbd91'));head.position.set(-1.5,4.4,-.3);car.add(head);
+    const hat=new THREE.Mesh(new THREE.ConeGeometry(1.1,2,8),this.mat('#cf493e'));hat.position.set(-1.5,5.7,-.3);hat.rotation.z=-.3;car.add(hat);
+    const puff=new THREE.Mesh(new THREE.SphereGeometry(.4,6,5),this.mat('#fff7e6'));puff.position.set(-1.1,6.7,-.3);car.add(puff);
+    const shadow=new THREE.Mesh(new THREE.CircleGeometry(7,24),new THREE.MeshBasicMaterial({color:'#294739',transparent:true,opacity:.15}));shadow.rotation.x=-Math.PI/2;shadow.position.y=.14;shadow.scale.y=1.2;car.add(shadow);
+    return car;
+  }
+  makeLabels() {
+    this.labelItems=[];const byName=new Map();
+    this.currentStreetLabel=document.createElement('span');this.currentStreetLabel.className='road-label current-street';this.labels.appendChild(this.currentStreetLabel);
+    for(const item of this.roadCenters) {
+      if(item.edge.kind==='service' || item.edge.name==='Parking / access lane')continue;
+      if((byName.get(item.edge.name)||[]).some(p=>Math.hypot(p[0]-item.point[0],p[1]-item.point[1])<170))continue;
+      if(!byName.has(item.edge.name))byName.set(item.edge.name,[]);byName.get(item.edge.name).push(item.point);
+      const el=document.createElement('span');el.className='road-label';el.textContent=item.edge.name;this.labels.appendChild(el);
+      this.labelItems.push({...item,el});
+    }
+  }
+  resize() {
+    const w=this.element.clientWidth,h=this.element.clientHeight;this.width=w;this.height=h;
+    this.renderer.setSize(w,h,false);const half=h<600?95:innerWidth<700?135:180;
+    this.camera.left=-half*w/h;this.camera.right=half*w/h;this.camera.top=half;this.camera.bottom=-half;
+    this.normalHalf=half;this.viewHalf=null;this.camera.updateProjectionMatrix();
+  }
+  render(drive,dt) {
+    const anticipation=drive.previewTurn?.()||0;
+    const lateral=anticipation*Math.min(1,drive.speed/8)*.65;
+    const pose=new THREE.Vector3(drive.point[0]+Math.cos(drive.heading)*lateral,.1,drive.point[1]+Math.sin(drive.heading)*lateral);
+    if(this.first)this.car.position.copy(pose);else this.car.position.lerp(pose,Math.min(1,dt*24));
+    const targetAngle=-drive.heading-anticipation*.19;
+    this.car.rotation.y+=Math.atan2(Math.sin(targetAngle-this.car.rotation.y),Math.cos(targetAngle-this.car.rotation.y))*Math.min(1,dt*12);
+    this.car.rotation.z+=(anticipation*.045-this.car.rotation.z)*Math.min(1,dt*8);
+    const braking=(this.previousSpeed??drive.speed)-drive.speed;
+    this.car.rotation.x+=(Math.max(-.035,Math.min(.035,braking*.018))-this.car.rotation.x)*Math.min(1,dt*10);this.previousSpeed=drive.speed;
+    const exploring=this.style==='discovery'&&this.discovery;
+    const center=exploring?this.discovery.center:drive.point,half=exploring?this.discovery.half:this.normalHalf;
+    if(half!==this.viewHalf){this.viewHalf=half;this.camera.left=-half*this.width/this.height;this.camera.right=half*this.width/this.height;this.camera.top=half;this.camera.bottom=-half;this.camera.far=exploring?Math.max(1600,half*10):1600;this.camera.updateProjectionMatrix();}
+    this.target.set(center[0],0,center[1]);
+    if(this.first){this.follow.copy(this.target);this.first=false;}
+    this.follow.lerp(this.target,Math.min(1,dt*5));
+    // Fixed north-up, gently tilted overhead view; the car alone turns.
+    const mobile=innerWidth<700;this.camera.position.copy(this.follow).add(new THREE.Vector3(0,300,140).multiplyScalar(exploring?Math.max(1,half/180):1));
+    this.camera.lookAt(this.follow);this.camera.updateMatrixWorld();
+    if(this.northArrow) {
+      const center=this.follow.clone().project(this.camera);
+      const north=this.follow.clone().add(new THREE.Vector3(0,0,-30)).project(this.camera);
+      this.northArrow.style.transform=`rotate(${Math.atan2(north.x-center.x,north.y-center.y)}rad)`;
+    }
+    this.renderer.render(this.scene,this.camera);
+    if(['real','hybrid'].includes(this.style)){this.aerialFocus=[drive.point[0]+Math.sin(drive.heading)*drive.speed*5,drive.point[1]-Math.cos(drive.heading)*drive.speed*5];this.ensureAerial(drive.point);}
+    const near=this.labelItems.filter(i=>Math.hypot(i.point[0]-drive.point[0],i.point[1]-drive.point[1])<380)
+      .sort((a,b)=>Math.hypot(a.point[0]-drive.point[0],a.point[1]-drive.point[1])-Math.hypot(b.point[0]-drive.point[0],b.point[1]-drive.point[1]));
+    const visible=new Set(near.slice(0,mobile?7:16));const occupied=[];
+    for(const item of this.labelItems) {
+      if(!visible.has(item)||item.edge.name===drive.edge?.name){item.el.hidden=true;continue;}
+      const p=new THREE.Vector3(item.point[0],3,item.point[1]).project(this.camera);
+      const x=(p.x+1)*this.width/2,y=(-p.y+1)*this.height/2;
+      const blocked=x<50||x>this.width-70||y<75||y>this.height-80||
+        occupied.some(q=>Math.abs(q[0]-x)<110&&Math.abs(q[1]-y)<25);
+      item.el.hidden=blocked;if(blocked)continue;occupied.push([x,y]);
+      item.el.style.left=`${x}px`;item.el.style.top=`${y}px`;
+    }
+    const current=drive.edge||drive.previous;
+    this.currentStreetLabel.hidden=!current;
+    if(current){const at=drive.edge?Math.min(current.length,drive.along+36):current.length;
+      const anchor=pointAt(current,at).point,p=new THREE.Vector3(anchor[0],3,anchor[1]).project(this.camera);
+      this.currentStreetLabel.textContent=current.name;this.currentStreetLabel.style.left=`${(p.x+1)*this.width/2}px`;this.currentStreetLabel.style.top=`${(-p.y+1)*this.height/2}px`;}
+    this.discovery?.render(drive.point);
+  }
+  headingFromScreen(x,y){return Math.atan2(x,y);}
+  screenAngle(heading){
+    const c=this.target.clone().project(this.camera),p=this.target.clone().add(new THREE.Vector3(Math.sin(heading)*10,0,-Math.cos(heading)*10)).project(this.camera);
+    return Math.atan2((p.x-c.x)*this.width,(p.y-c.y)*this.height);
+  }
+  replaceVehicle(object,scale=1.8){this.scene.remove(this.car);this.car=object;this.car.scale.setScalar(scale);this.scene.add(this.car);}
+  async loadAerial(x,z){
+    const key=`${x}:${z}`;if(this.aerialTiles.has(key))return this.aerialTiles.get(key).promise;
+    const item={mesh:null};this.aerialTiles.set(key,item);
+    item.promise=new Promise((resolve,reject)=>{this.aerialQueue.push({x,z,start:()=>{
+      const done=()=>{this.aerialActive--;this.pumpAerial();};
+      let settled=false;const timer=setTimeout(()=>{settled=true;done();reject(new Error('Aerial timeout'));},24000);
+      new THREE.TextureLoader().load(`/api/christmas/aerial/${x}/${z}.jpg${this.aerialQuery||''}`,texture=>{
+        if(settled){texture.dispose();return;}settled=true;clearTimeout(timer);texture.colorSpace=THREE.SRGBColorSpace;
+        const mesh=new THREE.Mesh(new THREE.PlaneGeometry(512,512),new THREE.MeshBasicMaterial({map:texture}));
+        mesh.rotation.x=-Math.PI/2;mesh.position.set(x*512,-.03,z*512);this.aerialGroup.add(mesh);item.mesh=mesh;done();resolve(true);
+      },undefined,()=>{if(settled)return;settled=true;clearTimeout(timer);done();reject(new Error('Aerial unavailable'));});
+    }});this.pumpAerial();}).catch(error=>{this.aerialTiles.delete(key);throw error;});return item.promise;
+  }
+  pumpAerial(){const focus=this.aerialFocus||[this.target.x,this.target.z];this.aerialQueue.sort((a,b)=>Math.hypot(a.x*512-focus[0],a.z*512-focus[1])-Math.hypot(b.x*512-focus[0],b.z*512-focus[1]));while(this.aerialActive<2&&this.aerialQueue.length){this.aerialActive++;this.aerialQueue.shift().start();}}
+  ensureAerial(point){
+    const x=Math.round(point[0]/512),z=Math.round(point[1]/512),key=`${x}:${z}`;
+    if(this.aerialCenter===key)return;this.aerialCenter=key;
+    this.loadAerial(x,z).catch(()=>{if(this.style!=='cartoon'&&this.aerialCenter===key){this.applyStyle('cartoon');window.dispatchEvent(new Event('ch-aerial-fallback'));}});
+    for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)this.loadAerial(x+dx,z+dz).catch(()=>{});
+    for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);
+      if(item.mesh&&(Math.abs(tx-x)>2||Math.abs(tz-z)>2)){item.mesh.material.map.dispose();item.mesh.material.dispose();item.mesh.geometry.dispose();this.aerialGroup.remove(item.mesh);this.aerialTiles.delete(id);}}
+  }
+  async setStyle(style){
+    const request=this.styleRequest=(this.styleRequest||0)+1;
+    if(['real','hybrid'].includes(style)){
+      // Load the tile under the car, not the Discovery camera (which may be kilometres away in a regional map).
+      try{const at=this.car?.position||this.target;await this.loadAerial(Math.round(at.x/512),Math.round(at.z/512));}
+      catch{if(request!==this.styleRequest)return null;this.applyStyle('cartoon');return false;}
+    }
+    if(request!==this.styleRequest)return null;
+    this.applyStyle(style);return true;
+  }
+  applyStyle(style){this.style=style;this.roadGroup.visible=['cartoon','discovery'].includes(style);this.townGroup.visible=['cartoon','discovery'].includes(style);this.aerialGroup.visible=['real','hybrid'].includes(style);this.aerialCenter=null;this.viewHalf=null;
+    if(this.discovery)this.discovery.group.visible=style==='discovery';
+    this.ground.material.color.set(style==='discovery'?'#e2e5c9':'#b8ce9f');
+    for(const [group,alpha] of [[this.roadGroup,style==='discovery'?.12:1],[this.townGroup,style==='discovery'?.1:1]])group.traverse(o=>{if(o.material){o.material.opacity=alpha;o.material.transparent=alpha<1;o.material.depthWrite=alpha===1;o.material.needsUpdate=true;}});
+    const credit=document.getElementById('map-credit');if(credit){const link=(name,href)=>Object.assign(document.createElement('a'),{textContent:name,href,target:'_blank',rel:'noreferrer'});
+      credit.replaceChildren(...(['real','hybrid'].includes(style)?['Imagery ',link('USGS / USDA NAIP','https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip'),' · ']:[]),'Map data © ',link('OpenStreetMap','https://www.openstreetmap.org/copyright'),' · ODbL');}}
+  showRoadside(event){
+    const marker=this.box(7,10,1,'#ffe0ac',this.car.position.x+16,5,this.car.position.z);this.scene.add(marker);setTimeout(()=>{this.scene.remove(marker);marker.geometry.dispose();marker.material.dispose();},(event.duration||5)*1000);
+  }
+}

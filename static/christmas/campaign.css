@@ -1,0 +1,28 @@
+/* CH-05A: RPG dialogue, reveal slot and campaign chrome. Placeholder art is CSS-only. */
+dialog.dialogue{position:fixed;inset:0;width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;background:#0d1d1c8a;color:#fff;overflow:hidden}
+dialog.dialogue::backdrop{background:transparent}
+.dlg-bg{position:absolute;inset:0;background:radial-gradient(circle at 50% 30%,#3e6b78,#1b3441 70%);background-size:cover;background-position:center;opacity:.97;transition:background-color .3s}
+.dlg-bg[data-state=image]{opacity:1}
+.dlg-box{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));max-width:820px;margin:auto;display:grid;grid-template-columns:auto 1fr;gap:14px;padding:16px;border:3px solid #f7efd2;border-radius:16px;background:linear-gradient(#1f3f9aef,#13286cf2);box-shadow:0 8px 28px #0008;font-family:system-ui,sans-serif}
+.dlg-portrait{width:96px;height:96px;border-radius:14px;border:3px solid #f7efd2;background:var(--portrait,#d77458);display:grid;place-items:center;overflow:hidden;align-self:start}
+.dlg-portrait img{width:100%;height:100%;object-fit:cover}.dlg-glyph{font-size:46px;font-weight:700;line-height:1}
+.dlg-portrait[hidden]{display:none}.dlg-box:has(.dlg-portrait[hidden]){grid-template-columns:1fr}
+.dlg-head{display:flex;gap:10px;align-items:baseline;min-height:22px}.dlg-name{font-size:15px;letter-spacing:.5px;color:#ffe9a8}.dlg-kind{font-size:12px;color:#cfe0ff}
+.dlg-text{margin:6px 0 0;font-size:clamp(15px,2.3vw,19px);line-height:1.5;min-height:3.2em;white-space:pre-wrap}
+.dialogue[data-kind=thought] .dlg-text{font-style:italic;color:#e8f0ff}.dialogue[data-kind=thought] .dlg-box{border-style:dashed;border-radius:28px}
+.dialogue[data-kind=phone] .dlg-box{border-color:#9be6b4}.dialogue[data-kind=narration] .dlg-text{text-align:center;color:#fff3cf}
+.dlg-box.clue-line .dlg-text{text-shadow:0 0 12px #ffd86b99;color:#fff7d0}
+.dialogue[data-animation=shake] .dlg-portrait{animation:dlg-shake .4s 2}.dialogue[data-animation=bounce] .dlg-portrait{animation:dlg-bounce .5s 2}
+.dlg-actions{grid-column:1/-1;display:flex;justify-content:space-between;gap:10px}.dlg-actions button{min-height:44px;min-width:88px}
+.dlg-skip{color:#cfd9f5!important}
+.dialogue[data-placeholder=true] .dlg-box::after{content:'temporary dialogue';position:absolute;top:-12px;right:14px;background:#f7efd2;color:#5a3d1b;font:700 10px system-ui;padding:2px 8px;border-radius:8px}
+@keyframes dlg-shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}@keyframes dlg-bounce{50%{transform:translateY(-8px)}}
+@media(prefers-reduced-motion:reduce){.dialogue .dlg-portrait{animation:none!important}}
+@media(max-width:520px){.dlg-portrait{width:64px;height:64px}.dlg-glyph{font-size:30px}.dlg-box{gap:10px;padding:12px}}
+dialog.reveal{max-width:min(94vw,560px)}#reveal-media img,#reveal-media video{max-width:100%;border-radius:12px;display:block;margin:10px auto}
+.reveal-placeholder{display:grid;place-items:center;aspect-ratio:16/9;border:3px dashed #c98c6b;border-radius:14px;background:#fff6e3;color:#8a4f37;font:700 15px system-ui;text-align:center;padding:12px}
+#clue-image img{max-width:100%;border-radius:10px;margin:8px 0}
+#campaign-progress{font-weight:700;color:#8a4f37;margin-bottom:6px}
+.stop-badge{font:700 10px system-ui;color:#8a4f37;letter-spacing:1px}
+.dlg-actions .primary{width:auto;flex:1;max-width:220px;margin-left:auto}
+#victory .text-btn{display:block;margin:10px auto 0;text-align:center}

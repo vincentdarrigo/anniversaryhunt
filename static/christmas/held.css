@@ -1,0 +1,9 @@
+/* North-locked, hold-to-drive presentation. No separate driving pedals. */
+html,body{overscroll-behavior:none}#world,#controls{touch-action:none}
+#controls{right:24px;bottom:54px}#toast{max-width:38vw}
+#clue-panel{inset:0;margin:auto;width:min(460px,calc(100vw - 32px));max-height:78svh;padding:24px;border:0;border-radius:20px;overflow:auto}
+#clue-close{margin-top:14px}.compass span{transform:none!important}
+#imagery-status{position:absolute;left:28px;top:165px;z-index:3;background:#fffdf1ec;color:#41624d;border-radius:8px;padding:5px 9px;font-size:10px;pointer-events:none}
+.road-label{background:#fffdf2ef;color:#244536;box-shadow:0 1px 4px #20392833}
+@media(max-width:700px){#controls{right:14px;bottom:46px}#dashboard{bottom:212px}#toast{bottom:90px;max-width:calc(100vw - 195px);width:auto}#imagery-status{left:12px;top:145px;font-size:9px}#world-style{width:106px}#clue-panel{inset:0;width:calc(100vw - 32px);max-height:78svh;padding:22px}}
+@media(orientation:landscape) and (max-height:600px){#controls{right:15px;bottom:34px}#dashboard{bottom:44px}#toast{bottom:52px;left:42%;max-width:30vw}#imagery-status{top:137px;left:15px}#clue-panel{inset:0;width:min(500px,80vw);max-height:90svh}}
