@@ -115,3 +115,11 @@ def test_pack_rejects_path_escape_and_garbage(tmp_path):
     f.write_bytes(b"not base64 !!"); 
     with pytest.raises(pack.PackError): pack.extract([str(f)], tmp_path / "out")
     assert not (tmp_path / "evil.txt").exists()
+
+
+def test_build_identifier_shown_only_after_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc1234def5678")
+    c = preview(tmp_path).test_client()
+    assert b"abc1234" not in c.get("/christmas/login").data
+    c.post("/christmas/login", data={"password": PASSWORD})
+    assert "CH-06 · abc1234" in c.get("/christmas").get_data(as_text=True)

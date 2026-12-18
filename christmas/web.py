@@ -21,6 +21,15 @@ def local_access():
         return False
 
 
+RELEASE = "CH-06"
+
+
+def build_id():
+    """Human-readable build label: release + deployed commit (Render sets RENDER_GIT_COMMIT)."""
+    commit = (os.environ.get("RENDER_GIT_COMMIT") or "local")[:7]
+    return f"{RELEASE} · {commit}"
+
+
 COOKIE = "christmas_preview"
 COOKIE_DAYS = 14
 _attempts = {"failures": 0, "locked_until": 0.0}
@@ -207,7 +216,7 @@ def active_scope():
 
 @bp.get("/christmas")
 def game():
-    return render_template("christmas.html")
+    return render_template("christmas.html", build=build_id())
 
 
 @bp.get("/api/christmas/campaign")
@@ -220,7 +229,7 @@ def campaign_index():
     return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": [m["id"] for m in pack["missions"]],
                     "start": {"name": pack["geography"]["stops"][c["startStop"]]["name"], "node": pack["geography"]["stops"][c["startStop"]]["node"]},
                     "characters": c.get("characters", {}), "complete": bool(c.get("complete", False)),
-                    "unlocks": c.get("unlocks", {}), "version": 1})
+                    "unlocks": c.get("unlocks", {}), "version": 1, "build": build_id()})
 
 
 @bp.get("/api/christmas/mission")
