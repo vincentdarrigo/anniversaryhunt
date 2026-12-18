@@ -153,7 +153,7 @@ export class MiniatureWorld {
       const north=this.follow.clone().add(new THREE.Vector3(0,0,-30)).project(this.camera);
       this.northArrow.style.transform=`rotate(${Math.atan2(north.x-center.x,north.y-center.y)}rad)`;
     }
-    this.renderer.render(this.scene,this.camera);
+    this.animateTarget();this.renderer.render(this.scene,this.camera);
     if(['real','hybrid'].includes(this.style)){this.aerialFocus=[drive.point[0]+Math.sin(drive.heading)*drive.speed*5,drive.point[1]-Math.cos(drive.heading)*drive.speed*5];this.ensureAerial(drive.point);}
     const near=this.labelItems.filter(i=>Math.hypot(i.point[0]-drive.point[0],i.point[1]-drive.point[1])<380)
       .sort((a,b)=>Math.hypot(a.point[0]-drive.point[0],a.point[1]-drive.point[1])-Math.hypot(b.point[0]-drive.point[0],b.point[1]-drive.point[1]));
@@ -175,6 +175,30 @@ export class MiniatureWorld {
     this.discovery?.render(drive.point);
   }
   headingFromScreen(x,y){return Math.atan2(x,y);}
+  // Screen position -> ground point (graph coordinates). Independent of zoom, so range checks use metres.
+  groundPoint(clientX,clientY){
+    const rect=this.renderer.domElement.getBoundingClientRect();if(!rect.width||!rect.height)return null;
+    const ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((clientX-rect.left)/rect.width*2-1,-((clientY-rect.top)/rect.height)*2+1),this.camera);
+    const hit=new THREE.Vector3();return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),hit)?[hit.x,hit.z]:null;
+  }
+  screenPoint(point){const rect=this.renderer.domElement.getBoundingClientRect(),v=new THREE.Vector3(point[0],0,point[1]).project(this.camera);return [rect.left+(v.x+1)/2*rect.width,rect.top+(1-v.y)/2*rect.height];}
+  // Temporary "Drive There" target marker (pulsing ring + pin); pass null to remove it.
+  setTarget(point,tone='go'){
+    if(!this.targetMarker){
+      const group=new THREE.Group(),color=new THREE.Color('#e0a33a');
+      const ring=new THREE.Mesh(new THREE.RingGeometry(7,10,40),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.95,side:THREE.DoubleSide,depthTest:false}));
+      const dot=new THREE.Mesh(new THREE.CircleGeometry(3,24),new THREE.MeshBasicMaterial({color:'#d9534f',transparent:true,opacity:.95,side:THREE.DoubleSide,depthTest:false}));
+      for(const m of [ring,dot]){m.rotation.x=-Math.PI/2;m.renderOrder=50;group.add(m);}
+      group.userData={ring,dot};this.targetMarker=group;this.scene.add(group);
+    }
+    this.targetMarker.visible=!!point;this.targetTone=tone;
+    if(point){this.targetMarker.position.set(point[0],1.2,point[1]);this.targetStart=performance.now();}
+  }
+  animateTarget(){
+    const m=this.targetMarker;if(!m||!m.visible)return;const t=(performance.now()-this.targetStart)/1000,pulse=1+.18*Math.sin(t*6);
+    m.userData.ring.scale.setScalar(pulse);m.userData.ring.material.color.set(this.targetTone==='bad'?'#d9534f':'#e0a33a');
+    if(this.targetTone==='bad'&&t>1.1)m.visible=false;
+  }
   screenAngle(heading){
     const c=this.target.clone().project(this.camera),p=this.target.clone().add(new THREE.Vector3(Math.sin(heading)*10,0,-Math.cos(heading)*10)).project(this.camera);
     return Math.atan2((p.x-c.x)*this.width,(p.y-c.y)*this.height);

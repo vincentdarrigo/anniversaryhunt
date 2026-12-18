@@ -14,8 +14,9 @@ export class RoadTripDrive extends HeldDrive {
     super.setSteer(this.gear===0?null:heading,power);
   }
   brakeRate(){return Math.max(super.brakeRate(),this.releaseDecel||0);}
+  gearMultiplier(){return (this.multipliers||DEFAULT_GEARS)[this.gear??2];}
   cruiseSpeed(){
-    const free=super.cruiseSpeed()*(this.multipliers||DEFAULT_GEARS)[this.gear??2];
+    const free=super.cruiseSpeed()*this.gearMultiplier();
     if(!this.edge)return free;
     const next=this.intendedExit(this.edge.to,this.edge),remaining=this.edge.length-this.along;
     const turn=next?Math.abs(angleDelta(exitBearing(next),pointAt(this.edge,this.edge.length).heading)):Math.PI;

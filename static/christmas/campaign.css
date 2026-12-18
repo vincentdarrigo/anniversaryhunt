@@ -26,3 +26,13 @@ dialog.reveal{max-width:min(94vw,560px)}#reveal-media img,#reveal-media video{ma
 .stop-badge{font:700 10px system-ui;color:#8a4f37;letter-spacing:1px}
 .dlg-actions .primary{width:auto;flex:1;max-width:220px;margin-left:auto}
 #victory .text-btn{display:block;margin:10px auto 0;text-align:center}
+
+/* Drive There: shown only while assisted driving is active */
+#assist-chip{position:fixed;left:50%;bottom:calc(210px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:30;display:flex;gap:12px;align-items:center;
+  padding:8px 10px 8px 16px;border-radius:999px;background:#173b35ee;color:#fffdf1;font:700 15px system-ui,sans-serif;box-shadow:0 6px 20px #0005}
+#assist-chip button{background:#e0a33a;color:#2a1b00;border:0;border-radius:999px;padding:10px 20px;font:800 15px system-ui,sans-serif;min-height:44px}
+@media (orientation:landscape) and (max-height:520px){#assist-chip{bottom:auto;top:76px}}
+/* Scene backgrounds: clearly labelled placeholders and optional credits */
+.dlg-bg .dlg-chip{position:absolute;left:10px;top:10px;font:700 11px system-ui,sans-serif;letter-spacing:.08em;padding:5px 9px;border-radius:999px;background:#000a;color:#fff}
+.dlg-bg .dlg-credit{position:absolute;right:10px;bottom:6px;font:11px system-ui,sans-serif;color:#fffd;text-shadow:0 1px 3px #000}
+.dlg-bg[data-state=image]::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,#000b 0%,#0005 38%,transparent 62%);pointer-events:none}

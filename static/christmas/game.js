@@ -1,4 +1,7 @@
-import {RoadTripDrive} from './road-trip-drive.js';
+import {AssistDrive} from './assist-drive.js';
+import {drivingGraph} from './arcade-graph.js';
+import {AssistRouter,planDriveThere,ASSIST_DEFAULT_MILES,METERS_PER_MILE as ASSIST_METERS_PER_MILE} from './assist.js';
+import {DoubleTap} from './double-tap.js';
 import {DiscoveryWorld} from './discovery-world.js';
 import {MiniatureWorld} from './world.js';
 import {TouchStick} from './joystick.js';
@@ -11,21 +14,29 @@ import {DialoguePlayer} from './dialogue.js';
 
 const $=id=>document.getElementById(id),mi=value=>Number.isFinite(value)?`${(value/METERS_PER_MILE).toFixed(2)} mi`:'— mi';
 const time=value=>`${Math.floor(value/60)}:${String(Math.floor(value%60)).padStart(2,'0')}`;
-const CAMPAIGN_ID='christmas-2026',SETTINGS_KEY='our_world:christmas:settings:v1';
+const CAMPAIGN_ID='christmas-2026',SETTINGS_KEY='our_world:christmas:settings:v1',PLAY_KEY='our_world:christmas:play:v1';
+// Director Mode (a separately authorised test harness) keeps every save under its own prefix.
+const directorMode=!!window.CHRISTMAS_DIRECTOR;
+const store=directorMode?{getItem:k=>localStorage.getItem('director:'+k),setItem:(k,v)=>localStorage.setItem('director:'+k,v),removeItem:k=>localStorage.removeItem('director:'+k)}:localStorage;
+let router=null,play={mode:'arcade',assistMiles:ASSIST_DEFAULT_MILES},timeScale=1;
 let drive,world,mission,graph,stick,director,records,legacyRecords,saveKey,runId,campaignKey,manualPaused=true,saveTimer=0,hudTimer=0,completionPending=false,started=false;
 let campaign=null,progress=null,scope='',dialogue=null,missionLoading=false;
 const url=(path,id)=>{const q=[scope,id&&scope?`mission=${encodeURIComponent(id)}`:''].filter(Boolean).join('&');return q?`${path}${path.includes('?')?'&':'?'}${q}`:path;};
 const mediaUrl=src=>typeof src==='string'&&src.startsWith('/api/christmas/media/')?(scope?`${src}${src.includes('?')?'&':'?'}${scope}`:src):null;
-const saveProgress=()=>{if(progress&&!Campaign.save(localStorage,progress))toast('Saving is unavailable. You can still drive this visit.');};
+const saveProgress=()=>{if(progress&&!Campaign.save(store,progress))toast('Saving is unavailable. You can still drive this visit.');};
 const missionIds=()=>campaign?.missions||[];
 const stopNumber=()=>missionIds().indexOf(mission.id)+1;
 const keys=new Set(),campaignFired=new Set(),eventsLog=[];
 const paused=()=>manualPaused||world?.style==='discovery'||!!document.querySelector('dialog[open]:not([data-nonblocking])');
 const toast=text=>$('toast').textContent=text;
 async function fetchJson(url,options={}){const response=await fetch(url,{...options,signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error('The local mission could not load. Please retry the local launcher.');return response.json();}
-function storeGet(key){try{return JSON.parse(localStorage.getItem(key));}catch{return null;}}
-function storeSet(key,value){try{localStorage.setItem(key,JSON.stringify(value));}catch{toast('Saving is unavailable. You can still drive this visit.');}}
+function storeGet(key){try{return JSON.parse(store.getItem(key));}catch{return null;}}
+function storeSet(key,value){try{store.setItem(key,JSON.stringify(value));}catch{toast('Saving is unavailable. You can still drive this visit.');}}
 function save(){if(!drive)return;storeSet(saveKey,{...drive.save(),runId,eventsFired:[...(director?.mission||[])],eventCooldowns:[...(director?.last||[])],eventInside:[...(director?.inside||[])]});storeSet(campaignKey,[...campaignFired]);}
+function readPlay(){const p=storeGet(PLAY_KEY)||{};return {mode:p.mode==='realistic'?'realistic':'arcade',assistMiles:Number.isFinite(p.assistMiles)?Math.max(.1,Math.min(2,p.assistMiles)):ASSIST_DEFAULT_MILES};}
+function buildDrive(mode){const g=drivingGraph(graph,mode);router=new AssistRouter(g);const d=new AssistDrive(g,mission,notify,mission.drivingDefaults||PRESETS.Normal);d.restoredFromSave=false;return d;}
+function writePlay(p){$('mode-setting').value=p.mode;$('assist-setting').value=p.assistMiles;}
+function readPlayUi(){const miles=Number($('assist-setting').value);return {mode:$('mode-setting').value==='realistic'?'realistic':'arcade',assistMiles:Number.isFinite(miles)?Math.max(.1,Math.min(2,miles)):ASSIST_DEFAULT_MILES};}
 function readSettings(){return normalizeSettings({toleranceMiles:$('tolerance-setting').value,lives:$('lives-setting').value,speed:$('speed-setting').value,showDistance:$('distance-setting').checked});}
 function writeSettings(s){s=normalizeSettings(s);$('tolerance-setting').value=s.toleranceMiles;$('lives-setting').value=s.lives;$('speed-setting').value=s.speed;$('distance-setting').checked=s.showDistance;$('difficulty-preset').value=Object.keys(PRESETS).find(k=>JSON.stringify(PRESETS[k])===JSON.stringify(s))||'Custom';updateRecord();}
 function recordText(r){return r?`Best time ${time(r.fastest.time)} · shortest ${mi(r.shortest.distance)} · most lives ${r.mostLives.lives} · fewest hints ${r.fewestHints.hints}`:'A fresh configuration. Your first finish sets the record.';}
@@ -36,7 +47,7 @@ function renderHud(){
   const lives=drive.detour?.lives??drive.settings.lives;$('lives').textContent=drive.settings.lives>5?`♥ ${lives}/${drive.settings.lives}`:'♥ '.repeat(lives)+'♡ '.repeat(Math.max(0,drive.settings.lives-lives));
   $('lives').setAttribute('aria-label',`${lives} lives remaining`);
   $('street-name').textContent=drive.edge?.name||drive.previous?.name||mission.start.road;
-  $('drive-state').textContent=paused()?'PAUSED':drive.phase==='pursuit'?'RAIDERMOBILE INBOUND':drive.speed>.2?'DRIVING': 'HOLD A DIRECTION TO DRIVE';
+  $('assist-chip').hidden=!drive.assisting||paused();$('drive-state').textContent=paused()?'PAUSED':drive.phase==='pursuit'?'RAIDERMOBILE INBOUND':drive.assisting?'DRIVING THERE':drive.speed>.2?'DRIVING': 'HOLD A DIRECTION TO DRIVE';
   document.body.classList.toggle('detour',!!drive.detour?.active);document.body.classList.toggle('pursuit',drive.phase==='pursuit');
   $('pause-btn').textContent=manualPaused?'▶':'Ⅱ';$('pause-btn').setAttribute('aria-label',manualPaused?'Resume driving':'Pause driving');
   $('pause-btn').disabled=world.style==='discovery';
@@ -47,8 +58,9 @@ function context(){return {time:drive.clock,point:drive.point,missionNumber:miss
 function emit(event){director?.trigger(event,context());}
 function notify(event){
   if(!drive)return;eventsLog.push({event,time:drive.clock});if(eventsLog.length>150)eventsLog.shift();
-  const messages={safe_stop:'No obvious straight road ahead. Point toward a street to continue.',reverse_unavailable:'One-way road: keep going to the next legal turn.',reverse:'Turning back. Missed turns are part of the adventure.',detour_warning:'A scenic detour! Head back toward your best distance when you’re ready.',detour_recovered:'Back on track. Detour warning cleared.',life_lost:'One life spent on a long detour. This same detour won’t charge you again.',pursuit_started:'Raidermobile radio: “Bumbum, we’re on our way.”',player_caught:'Caught! Retry whenever you’re ready.'};
+  const messages={safe_stop:'No obvious straight road ahead. Point toward a street to continue.',reverse_unavailable:'Realistic mode: one-way road. Keep going to the next legal turn.',reverse:'Turning around!',assist_started:'Driving there… tap Stop or use the stick to take over.',assist_arrived:'You’re here. Your turn to drive!',assist_cancelled:'You have the wheel.',detour_warning:'A scenic detour! Head back toward your best distance when you’re ready.',detour_recovered:'Back on track. Detour warning cleared.',life_lost:'One life spent on a long detour. This same detour won’t charge you again.',pursuit_started:'Raidermobile radio: “Bumbum, we’re on our way.”',player_caught:'Caught! Retry whenever you’re ready.'};
   if(messages[event])toast(messages[event]);
+  if(event==='assist_arrived'||event==='assist_cancelled')world?.setTarget(null);
   if(['detour_warning','detour_recovered','life_lost','lives_exhausted','pursuit_started','player_caught','road_segment'].includes(event))emit(event);
   if(event==='player_caught'){clearInput();(director?.whenIdle()||Promise.resolve()).then(()=>{if(drive.phase==='caught'&&!$('caught-dialog').open)$('caught-dialog').showModal();});}
   renderHud();if(['road_segment','reverse','life_lost','player_caught'].includes(event))save();if(event==='arrival')finish();
@@ -96,7 +108,7 @@ function showReveal(reveal){
 async function finish(){
   if(completionPending)return;completionPending=true;manualPaused=true;emit('mission_completion');
   try{
-    const result=await fetchJson(url('/api/christmas/complete',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journey:drive.journey()})});
+    const result=await fetchJson(url('/api/christmas/complete',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journey:drive.journey(),mode:play.mode})});
     const run={id:runId,time:drive.elapsed,distance:drive.distance,lives:drive.detour.lives,hints:drive.hints,maxGearUsed:drive.maxGearUsed,at:new Date().toISOString()};
     const record=records.add(mission.id,drive.settings,run);
     let sequence=false;
@@ -127,8 +139,23 @@ async function advance(nextId,transition){
 function clearInput(){keys.clear();stick?.release(true);drive?.stop();}
 function restart(){
   const retry=started;storeSet(SETTINGS_KEY,readSettings());
-  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();clearInput();drive.configure(readSettings());drive.reset();makeDirector();
-  runId=crypto.randomUUID();world.first=true;manualPaused=false;completionPending=false;started=true;toast('Hold to drive. Release to stop. Aim diagonally before a turn. North is always up.');if(retry)emit('mission_retry');emit('mission_start');renderHud();save();
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();clearInput();const wanted=readPlayUi();
+  if(wanted.mode!==play.mode){play=wanted;drive=buildDrive(play.mode);}else play=wanted;storeSet(PLAY_KEY,play);
+  drive.configure(readSettings());drive.reset();world.setTarget(null);makeDirector();
+  runId=crypto.randomUUID();world.first=true;manualPaused=false;completionPending=false;started=true;toast('Hold to drive. Release to stop. Push the opposite way to turn around. Double-tap the map to drive there.');if(retry)emit('mission_retry');emit('mission_start');renderHud();save();
+}
+function canAssist(){return started&&!paused()&&!!world&&world.style!=='discovery'&&drive.phase!=='caught'&&drive.state!=='arrived'&&!completionPending&&stick.pointer===null;}
+function driveThere(tap){
+  if(!canAssist())return;
+  const ground=world.groundPoint(tap.x,tap.y),start=drive.edge?{edge:drive.edge,along:drive.along}:{node:drive.node,previous:drive.previous};
+  const result=planDriveThere(router,router.graph,{point:drive.point,start},ground,{rangeMeters:play.assistMiles*ASSIST_METERS_PER_MILE});
+  if(!result.ok){
+    if(ground&&result.reason!=='far')world.setTarget(ground,'bad');
+    toast(result.reason==='far'?`Drive There works within about ${play.assistMiles} mile. Tap somewhere closer.`:result.reason==='noroad'?'No road near there. Tap a street or parking lane.':'I can’t find a road path there from here. You’re still driving.');return;
+  }
+  world.setTarget(result.target.point,'go');
+  if(!drive.startAssist(result.plan)){world.setTarget(null);toast('Can’t start that right now. You’re still driving.');}
+  renderHud();
 }
 function steer(x,y,cancelled=false){if(!drive)return;if(cancelled){drive.stop();return;}if(!x&&!y){drive.setSteer(null);return;}if(!paused())drive.setSteer(world.headingFromScreen(x,y),Math.min(1,Math.hypot(x,y)));}
 function keyboardVector(){const x=Number(keys.has('ArrowRight')||keys.has('d'))-Number(keys.has('ArrowLeft')||keys.has('a'));
@@ -173,10 +200,13 @@ async function loadMission(id){
     world.discovery=new DiscoveryWorld(world,$('discovery-labels'),[],place=>{
       clearInput();$('location-name').textContent=place.name;$('location-info').textContent=place.info||'A place to discover.';$('location-source').href=place.source.startsWith('https://')?place.source:'#';$('location-dialog').showModal();});
   }
-  drive=new RoadTripDrive(graph,mission,notify,mission.drivingDefaults||PRESETS.Normal);drive.restoredFromSave=false;
+  play=readPlay();drive=buildDrive(play.mode);
   world.discovery.setLocations(discovery.locations);world.first=true;
   let saved=storeGet(saveKey)||storeGet(`our_world:christmas:${mission.id}:held:v3`)||storeGet(`our_world:christmas:${mission.id}:arcade:v2`)||storeGet(`our_world:christmas:${mission.id}:v1`);
-  if(saved&&drive.restore(saved)){$('resume-btn').hidden=false;drive.restoredFromSave=true;}else saved=null;
+  let restored=!!saved&&drive.restore(saved);
+  if(saved&&!restored){const other=play.mode==='arcade'?'realistic':'arcade',alt=buildDrive(other);
+    if(alt.restore(saved)){drive=alt;play={...play,mode:other};restored=true;}else drive=buildDrive(play.mode);}
+  if(restored){$('resume-btn').hidden=false;drive.restoredFromSave=true;}else saved=null;writePlay(play);
   runId=saved?.runId||crypto.randomUUID();
   const shared=campaign?storeGet(SETTINGS_KEY):null;
   writeSettings(saved?drive.settings:{...PRESETS.Normal,...mission.drivingDefaults,...(shared||{})});makeDirector(saved);
@@ -190,12 +220,18 @@ async function init(){
     if(campaignMode){try{campaign=await fetchJson(`/api/christmas/campaign?campaign=${CAMPAIGN_ID}`);}catch{campaign=null;}}
     scope=campaign?`campaign=${campaign.id}`:'';
     graph=await fetchJson(url('/api/christmas/roads'));
-    records=new PersonalRecords(localStorage,'our_world:christmas:records:roadtrip:v1');legacyRecords=new PersonalRecords(localStorage);
+    records=new PersonalRecords(store,'our_world:christmas:records:roadtrip:v1');legacyRecords=new PersonalRecords(store);
     dialogue=new DialoguePlayer($('dialogue'),{scope});
     let first=null;
-    if(campaign){progress=Campaign.load(localStorage,campaign.id,campaign.missions);first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[campaign.missions.length-1];}
+    if(campaign){progress=Campaign.load(store,campaign.id,campaign.missions);
+      // Director Mode: ?stop=N starts at stop N, with the earlier stops marked complete in the SEPARATE director save only.
+      const stop=directorMode?Number(params.get('stop')):0;
+      if(stop>1&&!Object.keys(progress.completed).length)for(const id of campaign.missions.slice(0,Math.min(stop-1,campaign.missions.length)))progress.completed[id]={at:new Date().toISOString(),time:0,distance:0,lives:3,hints:0,hintsUsed:false,director:true};
+first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[campaign.missions.length-1];}
     const saved=await loadMission(first);
     wireInput();
+    $('assist-stop').onclick=()=>{drive.cancelAssist('cancelled');renderHud();};
+    new DoubleTap($('world'),{accept:canAssist,onDouble:tap=>driveThere(tap)});
     $('location-close').onclick=()=>$('location-dialog').close();$('discovery-all').onclick=()=>world.discovery.fit(drive.point);$('discovery-car').onclick=()=>world.discovery.near(drive.point);
     $('discovery-in').onclick=()=>world.discovery.zoom(.7);$('discovery-out').onclick=()=>world.discovery.zoom(1/.7);
     $('loading').hidden=true;$('welcome').showModal();$('welcome').addEventListener('cancel',event=>{if(!started)event.preventDefault();});
@@ -222,17 +258,21 @@ async function init(){
     window.addEventListener('ch-aerial-fallback',()=>{$('world-style').value='cartoon';syncStyle();$('imagery-status').hidden=false;$('imagery-status').textContent='Aerial unavailable · Cartoon World ready';toast('Imagery stopped loading. Switched safely to Cartoon World.');});
     Object.defineProperty(window,'christmasView',{get:()=>({missionId:mission.id,campaignProgress:progress?JSON.parse(JSON.stringify(progress)):null,state:drive.state,node:drive.node,edgeId:drive.edge?.id,along:drive.along,point:[...drive.point],heading:drive.heading,
       speed:drive.speed,distance:drive.distance,remaining:drive.remaining(),path:[...drive.path],journey:drive.journey(),paused:paused(),lives:drive.detour.lives,
-      detour:drive.detour.save(),settings:drive.settings,phase:drive.phase,elapsed:drive.elapsed,hints:drive.hints,buffer:drive.buffer,
+      detour:drive.detour.save(),toScreen:(x,z)=>world.screenPoint([x,z]),assistTarget:world.targetMarker?.visible?[world.targetMarker.position.x,world.targetMarker.position.z]:null,toastText:$('toast').textContent,settings:drive.settings,mode:play.mode,assisting:drive.assisting,assistMiles:play.assistMiles,phase:drive.phase,elapsed:drive.elapsed,hints:drive.hints,buffer:drive.buffer,
       events:[...eventsLog],style:world.style||'cartoon',joystickActive:stick.pointer!==null,screenHeading:world.screenAngle(drive.heading),power:drive.power,steer:drive.steer,previewTurn:drive.previewTurn(),
       cameraRotation:world.camera.quaternion.toArray(),northScreenAngle:world.screenAngle(0),eastScreenAngle:world.screenAngle(Math.PI/2),visualHeading:-world.car.rotation.y,
       gear:drive.gear,maxGearUsed:drive.maxGearUsed,gearMultipliers:[...drive.multipliers],discoveryIds:world.discovery.locations.map(p=>p.id),discoveryCenter:[...world.discovery.center],
       aerialReady:[...world.aerialTiles.values()].filter(t=>t.mesh).length,
       options:drive.choices(drive.edge?.to||drive.node,drive.edge||drive.previous).map(e=>({id:e.id,angle:world.screenAngle(pointAt(e,0).heading)}))})});
     let last=performance.now();function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;
-      if(!paused())drive.step(dt);world.render(drive,dt);saveTimer+=dt;hudTimer+=dt;
+      if(!paused()){const steps=Math.max(1,Math.ceil(timeScale));for(let i=0;i<steps;i++)drive.step(dt*timeScale/steps);}world.render(drive,dt);saveTimer+=dt;hudTimer+=dt;
       if(hudTimer>.12){hudTimer=0;renderHud();if(!paused())emit('radius');}
       if(saveTimer>2){saveTimer=0;if(started)save();}requestAnimationFrame(frame);}
     requestAnimationFrame(frame);
+    if(directorMode)window.christmasDirectorApi={get drive(){return drive;},get mission(){return mission;},get world(){return world;},get campaign(){return campaign;},get progress(){return progress;},
+      get router(){return router;},get started(){return started;},paused,setTimeScale:v=>{timeScale=Math.max(.25,Math.min(8,Number(v)||1));},setManualPaused:v=>{manualPaused=!!v;renderHud();},
+      start:()=>{if(!started)$('start-btn').click();},setStyle:async v=>{$('world-style').value=v;await changeStyle();},clearInput,
+      resetAll:()=>{for(const k of Object.keys(localStorage))if(k.startsWith('director:'))localStorage.removeItem(k);}};
     world.render(drive,0);const preferred=storeGet('our_world:christmas:world-style');$('world-style').value=['cartoon','discovery'].includes(preferred)?preferred:'real';changeStyle();
   }catch(error){console.error(error);$('load-status').textContent=error.message;$('retry-btn').hidden=false;$('retry-btn').onclick=()=>location.reload();}
 }

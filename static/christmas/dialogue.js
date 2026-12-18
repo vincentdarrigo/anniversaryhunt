@@ -34,8 +34,14 @@ export class DialoguePlayer {
     const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
     const stopAudio=()=>{for(const a of audio){try{a.pause();}catch{}}audio=[];};
     const sound=(src,loop=false)=>{const u=this.url(src);if(!u||options.muted)return;try{const a=new Audio(u);a.loop=loop;a.addEventListener('error',()=>{});audio.push(a);a.play?.().catch(()=>{});}catch{}};
-    const setBackground=bg=>{el.bg.style.backgroundImage='';el.bg.style.backgroundColor='';el.bg.dataset.state='plain';
-      if(!bg)return;if(bg.color)el.bg.style.backgroundColor=bg.color;const u=this.url(bg.src);
+    // Background: {src?, color?, label?, placeholder?, credit?}. A placeholder or credit is always labelled
+    // on screen; a missing/broken image simply leaves the plain gradient. Art is data, never engine code.
+    const setBackground=bg=>{el.bg.style.backgroundImage='';el.bg.style.backgroundColor='';el.bg.dataset.state='plain';el.bg.replaceChildren();
+      if(!bg)return;if(bg.color)el.bg.style.backgroundColor=bg.color;
+      const chip=(cls,text)=>{const n=document.createElement('span');n.className=cls;n.textContent=text;el.bg.appendChild(n);};
+      if(bg.placeholder||bg.kind==='placeholder')chip('dlg-chip',`PLACEHOLDER IMAGE${bg.label?' · '+bg.label:''}`);else if(bg.label)chip('dlg-chip',bg.label);
+      if(bg.credit)chip('dlg-credit',bg.credit);
+      const u=this.url(bg.src);
       if(u){const img=new Image();img.onload=()=>{el.bg.style.backgroundImage=`url("${u}")`;el.bg.dataset.state='image';};img.onerror=()=>{};img.src=u;}};
     const show=()=>{
       line=scene.lines[index];started=performance.now();root.dataset.kind=line.kind;root.dataset.expression=line.expression;root.dataset.animation=line.animation||'';

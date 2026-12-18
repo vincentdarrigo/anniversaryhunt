@@ -4,7 +4,8 @@ export const bearing = (a, b) => Math.atan2(b[0]-a[0], -(b[1]-a[1]));
 export const segmentLength = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
 
 export function allowedTurn(incoming, edge, restrictions) {
-  if (!incoming) return true;
+  // Arcade reversals are synthetic edges: no real-world turn rule describes them.
+  if (!incoming || incoming.synthetic || edge.synthetic) return true;
   return !restrictions.some(r => {
     if(r.active===false)return false;
     if (r.via !== edge.from || r.fromWay !== incoming.wayId) return false;

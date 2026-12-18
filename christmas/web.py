@@ -3,6 +3,7 @@ import ipaddress
 import json
 import math
 import os
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -21,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-06"
+RELEASE = "CH-07"
 
 
 def build_id():
@@ -32,6 +33,8 @@ def build_id():
 
 COOKIE = "christmas_preview"
 COOKIE_DAYS = 14
+DIRECTOR_COOKIE = "christmas_director"
+DIRECTOR_HOURS = 8
 _attempts = {"failures": 0, "locked_until": 0.0}
 _attempt_lock = threading.Lock()
 
@@ -42,9 +45,12 @@ def configure(app):
     config = app.config
     config.setdefault("CHRISTMAS_PREVIEW_HASH", os.environ.get("CHRISTMAS_PREVIEW_HASH", ""))
     config.setdefault("CHRISTMAS_SECRET_KEY", os.environ.get("CHRISTMAS_SECRET_KEY", ""))
-    if config["CHRISTMAS_PREVIEW_HASH"] and len(config["CHRISTMAS_SECRET_KEY"]) < 32:
+    # Director Mode (QA harness) has its OWN password. Unset = the director routes do not exist (404).
+    config.setdefault("CHRISTMAS_DIRECTOR_HASH", os.environ.get("CHRISTMAS_DIRECTOR_HASH", ""))
+    if len(config["CHRISTMAS_SECRET_KEY"]) < 32:
         config["CHRISTMAS_PREVIEW_HASH"] = ""      # a weak/missing signing key leaves the preview closed
-    if config["CHRISTMAS_PREVIEW_HASH"] and not config.get("CHRISTMAS_PRIVATE_DIR"):
+        config["CHRISTMAS_DIRECTOR_HASH"] = ""
+    if (config["CHRISTMAS_PREVIEW_HASH"] or config["CHRISTMAS_DIRECTOR_HASH"]) and not config.get("CHRISTMAS_PRIVATE_DIR"):
         try:
             root = pack.prepare()
         except pack.PackError:
@@ -90,10 +96,33 @@ def preview_authorized():
         return False
 
 
+def director_enabled():
+    return bool(current_app.config.get("CHRISTMAS_HUNT_LOCAL")) or bool(current_app.config.get("CHRISTMAS_DIRECTOR_HASH"))
+
+
+def director_cookie_ok():
+    token = request.cookies.get(DIRECTOR_COOKIE)
+    if not token or not current_app.config.get("CHRISTMAS_DIRECTOR_HASH"):
+        return False
+    try:
+        from itsdangerous import URLSafeTimedSerializer
+        return URLSafeTimedSerializer(current_app.config["CHRISTMAS_SECRET_KEY"], salt="christmas-director-v1").loads(token, max_age=DIRECTOR_HOURS * 3600) == "director"
+    except Exception:
+        return False
+
+
+def director_authorized():
+    """Director Mode needs its own credential. A player's cookie never grants it."""
+    if current_app.config.get("CHRISTMAS_HUNT_LOCAL"):
+        return local_access() and request.host.split(":")[0] in {"localhost", "127.0.0.1", "["}
+    return director_cookie_ok()
+
+
 def authorized():
     if current_app.config.get("CHRISTMAS_HUNT_LOCAL"):
         return local_access() and request.host.split(":")[0] in {"localhost", "127.0.0.1", "["}
-    return preview_mode() and preview_authorized()
+    # Director sessions may call the same game APIs; player sessions never reach /christmas/director.
+    return (preview_mode() and preview_authorized()) or director_cookie_ok()
 
 
 def same_origin():
@@ -109,6 +138,19 @@ def protect_static_game_files():
 
 @bp.before_request
 def protect_private_campaign():
+    endpoint = request.endpoint or ""
+    if endpoint.startswith("christmas.director"):
+        if not director_enabled():
+            abort(404)
+        if endpoint == "christmas.director_login":
+            return None
+        if not director_authorized():
+            if request.method == "GET" and endpoint == "christmas.director_page" and current_app.config.get("CHRISTMAS_DIRECTOR_HASH") and not current_app.config.get("CHRISTMAS_HUNT_LOCAL"):
+                return redirect(url_for("christmas.director_login"), 303)
+            abort(404)
+        if request.method == "POST" and not same_origin():
+            abort(403)
+        return None
     if request.endpoint in {"christmas.login", "christmas.logout"} and preview_mode():
         return None
     if not authorized():
@@ -159,6 +201,56 @@ def login():
             _attempts.update(failures=0, locked_until=now + 60)
     time.sleep(0.8)
     return LOGIN_PAGE.replace("{message}", "That is not it."), 401
+
+
+@bp.route("/christmas/director/login", methods=["GET", "POST"])
+def director_login():
+    from werkzeug.security import check_password_hash
+    if not current_app.config.get("CHRISTMAS_DIRECTOR_HASH"):
+        abort(404)          # local mode needs no login; production without a director password has no director
+    page = LOGIN_PAGE.replace("Private preview", "Director Mode").replace("🎄", "🎬").replace("/christmas/login", "/christmas/director/login")
+    if request.method == "GET":
+        return page.replace("{message}", "")
+    now = time.time()
+    with _attempt_lock:
+        if now < _attempts["locked_until"]:
+            return page.replace("{message}", "Too many attempts. Wait a minute."), 429
+    if check_password_hash(current_app.config["CHRISTMAS_DIRECTOR_HASH"], request.form.get("password", "")[:200]):
+        from itsdangerous import URLSafeTimedSerializer
+        response = redirect(url_for("christmas.director_page"), 303)
+        response.set_cookie(DIRECTOR_COOKIE, URLSafeTimedSerializer(current_app.config["CHRISTMAS_SECRET_KEY"], salt="christmas-director-v1").dumps("director"),
+                            max_age=DIRECTOR_HOURS * 3600, httponly=True, secure=request.headers.get("X-Forwarded-Proto", request.scheme) == "https",
+                            samesite="Strict", path="/")
+        return response
+    with _attempt_lock:
+        _attempts["failures"] += 1
+        if _attempts["failures"] >= 5:
+            _attempts.update(failures=0, locked_until=now + 60)
+    time.sleep(0.8)
+    return page.replace("{message}", "That is not it."), 401
+
+
+@bp.get("/christmas/director")
+def director_page():
+    return render_template("christmas.html", build=build_id() + " · DIRECTOR", director=True)
+
+
+@bp.get("/christmas/director/director.js")
+def director_script():
+    return send_from_directory(Path(__file__).parent / "director_assets", "director.js", mimetype="text/javascript")
+
+
+@bp.post("/christmas/director/report")
+def director_report():
+    """Store a Director Mode run report (never player progress) under the private folder."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or len(json.dumps(body)) > 2_000_000:
+        abort(400)
+    folder = (Path(tempfile.gettempdir()) / "christmas-director-reports") if not current_app.config.get("CHRISTMAS_HUNT_LOCAL") else private_root() / "director-reports"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"report-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_text(json.dumps(body, indent=1), encoding="utf-8")
+    return jsonify({"saved": path.name})
 
 
 @bp.post("/christmas/logout")
@@ -231,7 +323,7 @@ def active_scope():
 
 @bp.get("/christmas")
 def game():
-    return render_template("christmas.html", build=build_id())
+    return render_template("christmas.html", build=build_id(), director=False)
 
 
 @bp.get("/api/christmas/campaign")
@@ -294,7 +386,13 @@ def projected_events(events, graph):
 
 @bp.get('/api/christmas/media/<path:filename>')
 def private_media(filename):
+    from .media import fetch_remote
     _, directory = campaign_pack()
+    local = (directory/"media"/filename)
+    if not local.is_file():
+        remote = fetch_remote(directory, filename)
+        if remote is not None:
+            return send_file(remote)
     return send_from_directory(directory/"media", filename)
 
 
@@ -316,8 +414,34 @@ def roads():
     return jsonify({k: graph[k] for k in ("schemaVersion", "nodes", "edges", "restrictions", "buildings", "source", "license", "attributionUrl")})
 
 
+REVERSE_SUFFIX = "~rv"
+_arcade_cache = {}
+
+
+def arcade_graph(graph):
+    """Mirror of static/christmas/arcade-graph.js: add a flagged reverse edge to every one-way edge.
+
+    The original directed data is untouched; arcade driving only reuses existing connected geometry."""
+    cached = _arcade_cache.get(id(graph))
+    if cached and cached[0] is graph:
+        return cached[1]
+    have = {(e["from"], e["to"], e["wayId"]) for e in graph["edges"]}
+    added = []
+    for e in graph["edges"]:
+        if (e["to"], e["from"], e["wayId"]) in have:
+            continue
+        added.append({**e, "id": e["id"] + REVERSE_SUFFIX, "from": e["to"], "to": e["from"], "points": list(reversed(e["points"])),
+                      "oneway": False, "synthetic": True, "original": e["id"]})
+    result = {**graph, "edges": graph["edges"] + added, "arcade": True,
+              "restrictions": [r for r in graph["restrictions"] if r.get("type") != "no_u_turn"]}
+    if len(_arcade_cache) >= 4:
+        _arcade_cache.clear()
+    _arcade_cache[id(graph)] = (graph, result)
+    return result
+
+
 def permitted_turn(incoming, outgoing, restrictions):
-    if incoming is None:
+    if incoming is None or incoming.get("synthetic") or outgoing.get("synthetic"):
         return True
     for rule in restrictions:
         if rule.get("active") is False:
@@ -382,6 +506,8 @@ def complete():
     body = request.get_json(silent=True) or {}
     if pack is not None and mission is None:
         abort(400, "A mission id is required.")
+    if isinstance(body, dict) and body.get("mode") == "arcade":
+        graph = arcade_graph(graph)    # reversals on one-way roads are valid in Arcade driving
     if not isinstance(body, dict) or not (validate_fragments(mission, graph, body.get("journey")) if 'journey' in body else validate_journey(mission, graph, body.get("path"))):
         return jsonify({"error": "Drive along the connected roads to reach the destination."}), 400
     if pack is not None:

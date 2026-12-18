@@ -14,22 +14,29 @@ import tempfile
 from pathlib import Path
 
 MAX_TOTAL = 64 * 1024 * 1024
-SECRET_GLOBS = ("/etc/secrets/christmas-pack-*.b64", "christmas-pack-*.b64")
 
 
 class PackError(Exception):
     pass
 
 
-def pack_files():
-    explicit = os.environ.get("CHRISTMAS_PACK_FILES")
+def _files(explicit_env, pattern):
+    explicit = os.environ.get(explicit_env)
     if explicit:
         return sorted(p.strip() for p in explicit.split(",") if p.strip())
-    for pattern in SECRET_GLOBS[:1]:
-        found = sorted(glob.glob(pattern))
-        if found:
-            return found
-    return []
+    return sorted(glob.glob(pattern))
+
+
+def pack_files():
+    """Core pack chunks (graph + first content): christmas-pack-*.b64, concatenated into one archive."""
+    return _files("CHRISTMAS_PACK_FILES", "/etc/secrets/christmas-pack-*.b64")
+
+
+def content_files():
+    """Optional small overlay archive (missions, dialogue, scene art): christmas-content-*.b64.
+
+    Applied after the core pack, so routine content edits only need this one small file re-uploaded."""
+    return _files("CHRISTMAS_CONTENT_FILES", "/etc/secrets/christmas-content-*.b64")
 
 
 def extract(files, destination):
@@ -60,13 +67,16 @@ def extract(files, destination):
 
 def prepare():
     """Return the extracted private root, or None when no pack files are provided."""
-    files = pack_files()
-    if not files:
+    core, content = pack_files(), content_files()
+    if not core:
         return None
     root = Path(os.environ.get("CHRISTMAS_PACK_DIR") or Path(tempfile.gettempdir()) / "christmas-private")
     marker = root / ".extracted"
-    signature = ",".join(f"{Path(f).name}:{Path(f).stat().st_size}" for f in files)
+    describe = lambda names: ",".join(f"{Path(f).name}:{Path(f).stat().st_size}" for f in names)
+    signature = f"core={describe(core)};content={describe(content)}"
     if not (marker.exists() and marker.read_text() == signature):
-        extract(files, root / "campaigns")
+        extract(core, root / "campaigns")
+        if content:
+            extract(content, root / "campaigns")
         marker.write_text(signature)
     return root
