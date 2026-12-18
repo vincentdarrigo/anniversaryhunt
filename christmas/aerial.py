@@ -8,7 +8,7 @@ from pathlib import Path
 PROVIDER = "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage"
 SPAN = 512
 _lock = threading.Lock()
-_downloads = threading.BoundedSemaphore(2)
+_downloads = threading.BoundedSemaphore(4)
 _tile_locks = {}
 
 
@@ -36,8 +36,14 @@ def cached_tile(directory, graph, x, z):
         req = urllib.request.Request(PROVIDER+"?"+urllib.parse.urlencode(params),
                                      headers={"User-Agent": "ChristmasHuntLocalPrototype/0.2"})
         with _downloads:
-            with urllib.request.urlopen(req, timeout=20) as response:
-                data = response.read(4_000_001)
+            for attempt in (1, 2):      # the public imagery service is occasionally slow; retry once
+                try:
+                    with urllib.request.urlopen(req, timeout=45) as response:
+                        data = response.read(4_000_001)
+                    break
+                except OSError:
+                    if attempt == 2:
+                        raise
         if not data.startswith(b"\xff\xd8") or len(data)>4_000_000:
             raise ValueError("Imagery provider returned no JPEG")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,3 +51,21 @@ def cached_tile(directory, graph, x, z):
         temporary.write_bytes(data)
         temporary.replace(path)
     return path
+
+
+def warm(directory, graph, points, radius=1):
+    """Best-effort background prefetch of tiles around (x, z) points, nearest points first.
+
+    On hosts with an ephemeral disk the cache starts empty after every restart; this keeps the
+    first drive from stalling on the (slow) public imagery service. Failures are ignored."""
+    def run():
+        for px, pz in points:
+            cx, cz = round(px/SPAN), round(pz/SPAN)
+            for dx, dz in sorted(((a, b) for a in range(-radius, radius+1) for b in range(-radius, radius+1)), key=lambda d: abs(d[0])+abs(d[1])):
+                try:
+                    cached_tile(directory, graph, cx+dx, cz+dz)
+                except Exception:
+                    pass
+    thread = threading.Thread(target=run, name="aerial-warm", daemon=True)
+    thread.start()
+    return thread

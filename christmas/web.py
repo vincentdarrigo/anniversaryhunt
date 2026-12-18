@@ -51,6 +51,21 @@ def configure(app):
             root = None
         if root:
             config["CHRISTMAS_PRIVATE_DIR"] = root
+            _warm_imagery(root)
+
+
+def _warm_imagery(root):
+    """Prefetch aerial tiles around every stop in the background (preview hosts only)."""
+    try:
+        from .aerial import warm
+        from .campaign import load_campaign
+        directory = Path(root) / "campaigns" / "christmas-2026"
+        pack = load_campaign(directory)
+        nodes = pack["graph"]["nodes"]
+        points = [nodes[s["node"]] for s in pack["geography"]["stops"].values() if s.get("node") in nodes]
+        warm(directory, pack["graph"], points)
+    except Exception:
+        pass
 
 
 bp.record_once(lambda state: configure(state.app))
