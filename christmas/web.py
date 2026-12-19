@@ -22,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-07"
+RELEASE = "CH-08"
 
 
 def build_id():
@@ -405,6 +405,35 @@ def aerial_tile(x, z):
         return send_file(path, mimetype='image/jpeg')
     except Exception:
         return jsonify({"error": "Aerial imagery unavailable; Cartoon World remains available."}), 503
+
+
+@bp.get("/api/christmas/water")
+def water():
+    """Public OpenStreetMap water (rivers, lakes) projected into the road graph's metres. Empty when not provisioned."""
+    _, _, directory, _ = active_scope()
+    try:
+        return jsonify(json.loads((directory / "water.json").read_text(encoding="utf-8")))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return jsonify({"schemaVersion": 1, "lines": [], "areas": []})
+
+
+@bp.post("/api/christmas/scan")
+def navigation_scan():
+    """One directional scan: a short anonymous trail toward the current stop. Charges are tracked by the client."""
+    from .scan import scan
+    mission, graph, _, pack = active_scope()
+    if pack is None or mission is None:
+        abort(400, "A campaign mission is required.")
+    body = request.get_json(silent=True) or {}
+    point = body.get("point")
+    if not (isinstance(point, list) and len(point) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in point)):
+        abort(400, "A position is required.")
+    realistic = body.get("mode") == "realistic"
+    result = scan(graph if realistic else arcade_graph(graph), mission["destination"]["node"], point,
+                  scale_from=mission["start"]["node"], realistic=realistic)
+    if result is None:
+        return jsonify({"error": "No clear direction from here. Try again from a road."}), 422
+    return jsonify(result)
 
 
 @bp.get("/api/christmas/roads")

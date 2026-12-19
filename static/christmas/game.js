@@ -3,6 +3,9 @@ import {drivingGraph} from './arcade-graph.js';
 import {AssistRouter,planDriveThere,ASSIST_DEFAULT_MILES,METERS_PER_MILE as ASSIST_METERS_PER_MILE} from './assist.js';
 import {DoubleTap} from './double-tap.js';
 import {DiscoveryWorld} from './discovery-world.js';
+import {NeonTrail} from './neon-trail.js';
+import * as Scans from './scans.js';
+import {dueMemoryEvents,collect,normalizeCollection,collectiblesKey,memoryPlaces} from './discovery-content.js';
 import {MiniatureWorld} from './world.js';
 import {TouchStick} from './joystick.js';
 import {PRESETS,normalizeSettings,METERS_PER_MILE} from './detours.js';
@@ -20,6 +23,7 @@ const directorMode=!!window.CHRISTMAS_DIRECTOR;
 const store=directorMode?{getItem:k=>localStorage.getItem('director:'+k),setItem:(k,v)=>localStorage.setItem('director:'+k,v),removeItem:k=>localStorage.removeItem('director:'+k)}:localStorage;
 let router=null,play={mode:'arcade',assistMiles:ASSIST_DEFAULT_MILES},timeScale=1;
 let drive,world,mission,graph,stick,director,records,legacyRecords,saveKey,runId,campaignKey,manualPaused=true,saveTimer=0,hudTimer=0,completionPending=false,started=false;
+let scans=Scans.newScans(),scanBusy=false,baseLocations=[],trailTimer=0;
 let campaign=null,progress=null,scope='',dialogue=null,missionLoading=false;
 const url=(path,id)=>{const q=[scope,id&&scope?`mission=${encodeURIComponent(id)}`:''].filter(Boolean).join('&');return q?`${path}${path.includes('?')?'&':'?'}${q}`:path;};
 const mediaUrl=src=>typeof src==='string'&&src.startsWith('/api/christmas/media/')?(scope?`${src}${src.includes('?')?'&':'?'}${scope}`:src):null;
@@ -32,7 +36,8 @@ const toast=text=>$('toast').textContent=text;
 async function fetchJson(url,options={}){const response=await fetch(url,{...options,signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error('The local mission could not load. Please retry the local launcher.');return response.json();}
 function storeGet(key){try{return JSON.parse(store.getItem(key));}catch{return null;}}
 function storeSet(key,value){try{store.setItem(key,JSON.stringify(value));}catch{toast('Saving is unavailable. You can still drive this visit.');}}
-function save(){if(!drive)return;storeSet(saveKey,{...drive.save(),runId,eventsFired:[...(director?.mission||[])],eventCooldowns:[...(director?.last||[])],eventInside:[...(director?.inside||[])]});storeSet(campaignKey,[...campaignFired]);}
+function saveScans(){if(mission)storeSet(Scans.scanKey(mission.id),scans);}
+function save(){if(!drive)return;saveScans();storeSet(saveKey,{...drive.save(),runId,eventsFired:[...(director?.mission||[])],eventCooldowns:[...(director?.last||[])],eventInside:[...(director?.inside||[])]});storeSet(campaignKey,[...campaignFired]);}
 function readPlay(){const p=storeGet(PLAY_KEY)||{};return {mode:p.mode==='realistic'?'realistic':'arcade',assistMiles:Number.isFinite(p.assistMiles)?Math.max(.1,Math.min(2,p.assistMiles)):ASSIST_DEFAULT_MILES};}
 function buildDrive(mode){const g=drivingGraph(graph,mode);router=new AssistRouter(g);const d=new AssistDrive(g,mission,notify,mission.drivingDefaults||PRESETS.Normal);d.restoredFromSave=false;return d;}
 function writePlay(p){$('mode-setting').value=p.mode;$('assist-setting').value=p.assistMiles;}
@@ -42,7 +47,7 @@ function writeSettings(s){s=normalizeSettings(s);$('tolerance-setting').value=s.
 function recordText(r){return r?`Best time ${time(r.fastest.time)} · shortest ${mi(r.shortest.distance)} · most lives ${r.mostLives.lives} · fewest hints ${r.fewestHints.hints}`:'A fresh configuration. Your first finish sets the record.';}
 function updateRecord(){const current=records?.get(mission?.id,readSettings()),legacy=legacyRecords?.get(mission?.id,readSettings());$('personal-record').textContent=current?recordText(current):legacy?`Earlier drive: ${recordText(legacy)}. Road Trip records start fresh.`:recordText(null);}
 function renderHud(){
-  if(!drive)return;const remaining=drive.remaining();$('remaining-distance').textContent=mi(remaining);$('remaining-distance').title=remaining===null?'No drivable distance estimate available':'Shortest remaining road distance';
+  if(!drive)return;$('scan-dock').hidden=!started;const remaining=drive.remaining();$('remaining-distance').textContent=mi(remaining);$('remaining-distance').title=remaining===null?'No drivable distance estimate available':'Shortest remaining road distance';
   $('remaining-distance').parentElement.hidden=!drive.settings.showDistance;$('distance').textContent=mi(drive.distance);
   const lives=drive.detour?.lives??drive.settings.lives;$('lives').textContent=drive.settings.lives>5?`♥ ${lives}/${drive.settings.lives}`:'♥ '.repeat(lives)+'♡ '.repeat(Math.max(0,drive.settings.lives-lives));
   $('lives').setAttribute('aria-label',`${lives} lives remaining`);
@@ -111,8 +116,9 @@ async function finish(){
     const result=await fetchJson(url('/api/christmas/complete',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journey:drive.journey(),mode:play.mode})});
     const run={id:runId,time:drive.elapsed,distance:drive.distance,lives:drive.detour.lives,hints:drive.hints,maxGearUsed:drive.maxGearUsed,at:new Date().toISOString()};
     const record=records.add(mission.id,drive.settings,run);
+    scans=Scans.replenish(scans);world.trail.clear();saveScans();renderScans();
     let sequence=false;
-    if(campaign){const registered=Campaign.registerArrival(progress,mission,run,result.destination);progress=registered.progress;saveProgress();sequence=registered.first||progress.pending===mission.id;}
+    if(campaign){const registered=Campaign.registerArrival(progress,mission,run,result.destination);progress=registered.progress;saveProgress();refreshLocations();sequence=registered.first||progress.pending===mission.id;}
     document.querySelector('.victory-art').textContent=campaign?'📍 ✦ 💛':'🍕 ✦ 💛';
     $('victory-title').textContent=`You found ${result.destinationName}!`;$('memory-text').textContent=result.memory;$('reward').textContent=result.reward?`✦ ${result.reward} ✦`:'';
     $('trip-summary').textContent=`${time(run.time)} · ${mi(run.distance)} traveled · ${run.lives} lives · ${run.hints} hints`;$('victory-record').textContent=recordText(record);
@@ -141,7 +147,7 @@ function restart(){
   const retry=started;storeSet(SETTINGS_KEY,readSettings());
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();clearInput();const wanted=readPlayUi();
   if(wanted.mode!==play.mode){play=wanted;drive=buildDrive(play.mode);}else play=wanted;storeSet(PLAY_KEY,play);
-  drive.configure(readSettings());drive.reset();world.setTarget(null);makeDirector();
+  drive.configure(readSettings());drive.reset();world.setTarget(null);scans=Scans.clearTrail(scans);world.trail?.clear();renderScans();makeDirector();
   runId=crypto.randomUUID();world.first=true;manualPaused=false;completionPending=false;started=true;toast('Hold to drive. Release to stop. Push the opposite way to turn around. Double-tap the map to drive there.');if(retry)emit('mission_retry');emit('mission_start');renderHud();save();
 }
 function canAssist(){return started&&!paused()&&!!world&&world.style!=='discovery'&&drive.phase!=='caught'&&drive.state!=='arrived'&&!completionPending&&stick.pointer===null;}
@@ -156,6 +162,53 @@ function driveThere(tap){
   world.setTarget(result.target.point,'go');
   if(!drive.startAssist(result.plan)){world.setTarget(null);toast('Can’t start that right now. You’re still driving.');}
   renderHud();
+}
+function refreshLocations(){
+  const mem=campaign&&progress?memoryPlaces(progress,progress.visited.map(v=>({...v,stop:v.name||String(v.stop||'').replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase())}))):[];
+  const clash=l=>mem.some(m=>m.name.toLowerCase()===l.name.toLowerCase()||Math.hypot(m.point[0]-l.point[0],m.point[1]-l.point[1])<75);
+  world.discovery.setLocations([...baseLocations.filter(l=>!clash(l)),...mem]);
+}
+const KIND_LABELS={park:'Park',sports:'Sports',pharmacy:'Pharmacy',restaurant:'Restaurant',grocery:'Grocery',retail:'Shopping',gym:'Fitness',shopping:'Shopping center',memory:'Memory found'};
+function showPlace(place){
+  clearInput();const panel=$('place-panel');panel.hidden=false;panel.classList.toggle('gold',!!place.gold);panel.style.setProperty('--glow',place.gold?'#ffc83d':place.color);
+  $('place-kind').textContent=KIND_LABELS[place.kind]||'Place to discover';$('place-name').textContent=place.name;
+  $('place-info').textContent=place.gold?`You found this memory${place.at?` on ${new Date(place.at).toLocaleDateString(undefined,{month:'long',day:'numeric'})}`:''}.`:place.info||'A place to discover.';
+  const link=$('place-source');if(place.source&&place.source.startsWith('https://')){link.hidden=false;link.href=place.source;}else link.hidden=true;
+  const hero=$('place-hero');hero.hidden=!place.illustration;if(place.illustration){hero.firstChild.src=mediaUrl(place.illustration)||place.illustration;}
+  const extra=$('place-extra');extra.textContent='';
+  if(place.collectible){const got=collectItem(place);extra.textContent=got?`✦ Collected: ${place.collectible.title}`:'';}
+}
+function hidePlace(){$('place-panel').hidden=true;}
+function collectItem(place,trigger='visit'){
+  if(!place.collectible||place.collectible.when!==trigger)return !!(place.collectible&&(storeGet(collectiblesKey)||{})[place.collectible.id]);
+  const {collection,added}=collect(normalizeCollection(storeGet(collectiblesKey)),place);if(added){storeSet(collectiblesKey,collection);toast(`Collected: ${place.collectible.title}`);}return true;
+}
+// Hidden memory events: invisible on the map; they play once when the car drives within range.
+function tickDiscovery(){
+  if(scans.trail){const before=scans.trail;scans=Scans.ageTrail(scans,trailTimer,drive.point);if(!scans.trail&&before){world.trail.clear();renderScans();saveScans();}}trailTimer=0;
+  if(!campaign||!progress||playingMemory)return;
+  const seen=new Set(progress.scenesSeen),due=dueMemoryEvents(world.discovery.locations,drive.point,seen)[0];
+  if(due){playingMemory=true;playScene(due.memoryEvent.scene,`memory:${due.id}`).finally(()=>{playingMemory=false;collectItem(due,'memory');});}
+}
+let playingMemory=false;
+function renderScans(){
+  const dock=$('scan-dock');dock.hidden=!started;const fab=$('scan-fab');fab.disabled=scanBusy||!Scans.canScan(scans);
+  fab.setAttribute('aria-label',`Directional scan, ${scans.charges} of ${Scans.MAX_CHARGES} charges left`);
+  [...fab.querySelectorAll('.pips i')].forEach((pip,i)=>pip.classList.toggle('on',i<scans.charges));
+  fab.classList.toggle('busy',scanBusy);dock.classList.toggle('tracing',!!scans.trail);$('scan-clear').hidden=!scans.trail;
+}
+async function doScan(){
+  if(scanBusy||!started||!drive||completionPending||document.querySelector('dialog[open]:not([data-nonblocking])'))return;
+  if(!Scans.canScan(scans)){toast('No scans left on this stop. Finish it to recharge.');return;}
+  scanBusy=true;renderScans();
+  try{
+    const result=await fetchJson(url('/api/christmas/scan',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({point:drive.point,mode:play.mode})});
+    const next=Scans.applyScan(scans,result);
+    if(next===scans)throw new Error('empty');
+    scans=next;world.trail.set(scans.trail.points);saveScans();
+    toast(`Scan complete — follow the neon trail. ${scans.charges} ${scans.charges===1?'scan':'scans'} left.`);
+  }catch{toast('That scan couldn’t find a clear direction from here. No charge used.');}
+  finally{scanBusy=false;renderScans();}
 }
 function steer(x,y,cancelled=false){if(!drive)return;if(cancelled){drive.stop();return;}if(!x&&!y){drive.setSteer(null);return;}if(!paused())drive.setSteer(world.headingFromScreen(x,y),Math.min(1,Math.hypot(x,y)));}
 function keyboardVector(){const x=Number(keys.has('ArrowRight')||keys.has('d'))-Number(keys.has('ArrowLeft')||keys.has('a'));
@@ -197,11 +250,13 @@ async function loadMission(id){
   if(campaign){const p=Campaign.progressSummary(progress,missionIds());$('campaign-progress').hidden=false;$('campaign-progress').textContent=`${p.done} of ${p.total} stops complete`;}
   if(!world){
     world=new MiniatureWorld($('world'),$('street-labels'),graph);world.aerialQuery=scope?`?${scope}`:'';world.mediaScope=scope;
-    world.discovery=new DiscoveryWorld(world,$('discovery-labels'),[],place=>{
-      clearInput();$('location-name').textContent=place.name;$('location-info').textContent=place.info||'A place to discover.';$('location-source').href=place.source.startsWith('https://')?place.source:'#';$('location-dialog').showModal();});
+    world.trail=new NeonTrail(world);
+    world.discovery=new DiscoveryWorld(world,$('discovery-labels'),[],showPlace,hidePlace);
+    fetchJson(url('/api/christmas/water')).then(water=>world.discovery.setWater(water)).catch(()=>{});
   }
   play=readPlay();drive=buildDrive(play.mode);
-  world.discovery.setLocations(discovery.locations);world.first=true;
+  baseLocations=discovery.locations;refreshLocations();world.first=true;
+  scans=Scans.normalizeScans(storeGet(Scans.scanKey(mission.id)));if(scans.trail)world.trail.set(scans.trail.points);else world.trail.clear();renderScans();
   let saved=storeGet(saveKey)||storeGet(`our_world:christmas:${mission.id}:held:v3`)||storeGet(`our_world:christmas:${mission.id}:arcade:v2`)||storeGet(`our_world:christmas:${mission.id}:v1`);
   let restored=!!saved&&drive.restore(saved);
   if(saved&&!restored){const other=play.mode==='arcade'?'realistic':'arcade',alt=buildDrive(other);
@@ -232,7 +287,9 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
     wireInput();
     $('assist-stop').onclick=()=>{drive.cancelAssist('cancelled');renderHud();};
     new DoubleTap($('world'),{accept:canAssist,onDouble:tap=>driveThere(tap)});
-    $('location-close').onclick=()=>$('location-dialog').close();$('discovery-all').onclick=()=>world.discovery.fit(drive.point);$('discovery-car').onclick=()=>world.discovery.near(drive.point);
+    $('place-close').onclick=()=>world.discovery.deselect();$('scan-fab').onclick=doScan;$('scan-clear').onclick=()=>{scans=Scans.clearTrail(scans);world.trail.clear();saveScans();renderScans();};
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&world?.style==='discovery'&&world.discovery.selectedId&&!document.querySelector('dialog[open]')){e.preventDefault();e.stopImmediatePropagation();world.discovery.deselect();}},true);
+    $('discovery-all').onclick=()=>world.discovery.fit(drive.point);$('discovery-car').onclick=()=>world.discovery.near(drive.point);
     $('discovery-in').onclick=()=>world.discovery.zoom(.7);$('discovery-out').onclick=()=>world.discovery.zoom(1/.7);
     $('loading').hidden=true;$('welcome').showModal();$('welcome').addEventListener('cancel',event=>{if(!started)event.preventDefault();});
     $('start-btn').onclick=()=>{const firstStart=!started&&$('close-settings').hidden;restart();if(campaign&&firstStart)playScene(mission.opening,`${mission.id}:opening`);};
@@ -247,9 +304,9 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
     $('settings-btn').onclick=()=>{clearInput();writeSettings(drive.settings);$('start-btn').textContent='Restart with these settings →';$('resume-btn').hidden=true;$('close-settings').hidden=false;$('welcome').showModal();};$('close-settings').onclick=()=>$('welcome').close();
     $('difficulty-preset').onchange=()=>{if(PRESETS[$('difficulty-preset').value])writeSettings(PRESETS[$('difficulty-preset').value]);};
     for(const id of ['tolerance-setting','lives-setting','speed-setting','distance-setting'])$(id).oninput=()=>{$('difficulty-preset').value='Custom';updateRecord();};
-    const syncStyle=()=>{document.body.dataset.world=world.style;$('discovery-panel').hidden=world.style!=='discovery';$('discovery-labels').hidden=world.style!=='discovery';renderHud();};
+    const syncStyle=()=>{document.body.dataset.world=world.style;$('discovery-panel').hidden=world.style!=='discovery';$('discovery-labels').hidden=world.style!=='discovery';if(world.style!=='discovery')world.discovery.deselect();renderHud();};
     async function changeStyle(){const requested=$('world-style').value;clearInput();$('imagery-status').hidden=requested!=='real';$('imagery-status').textContent='Loading genuine USGS aerial imagery…';
-      if(requested==='discovery')world.discovery.fit(drive.point);world.first=true;
+      if(requested==='discovery')world.discovery.enter();
       const ok=await world.setStyle(requested);if(ok===null)return;
       syncStyle();$('imagery-status').hidden=requested!=='real';
       if(!ok){$('world-style').value='cartoon';$('imagery-status').textContent='Aerial unavailable · Cartoon World ready';toast('USGS imagery could not load. Try Real World again or keep exploring in Cartoon World.');}
@@ -261,12 +318,12 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
       detour:drive.detour.save(),toScreen:(x,z)=>world.screenPoint([x,z]),assistTarget:world.targetMarker?.visible?[world.targetMarker.position.x,world.targetMarker.position.z]:null,toastText:$('toast').textContent,settings:drive.settings,mode:play.mode,assisting:drive.assisting,assistMiles:play.assistMiles,phase:drive.phase,elapsed:drive.elapsed,hints:drive.hints,buffer:drive.buffer,
       events:[...eventsLog],style:world.style||'cartoon',joystickActive:stick.pointer!==null,screenHeading:world.screenAngle(drive.heading),power:drive.power,steer:drive.steer,previewTurn:drive.previewTurn(),
       cameraRotation:world.camera.quaternion.toArray(),northScreenAngle:world.screenAngle(0),eastScreenAngle:world.screenAngle(Math.PI/2),visualHeading:-world.car.rotation.y,
-      gear:drive.gear,maxGearUsed:drive.maxGearUsed,gearMultipliers:[...drive.multipliers],discoveryIds:world.discovery.locations.map(p=>p.id),discoveryCenter:[...world.discovery.center],
+      scans:{charges:scans.charges,trail:scans.trail?{points:scans.trail.points.map(p=>[...p]),age:scans.trail.age,scale:scans.trail.scale}:null,drawn:!!world.trail?.active,busy:scanBusy},curHalf:world.curHalf,discoveryHalf:world.discovery.half,selectedPlace:world.discovery.selectedId,collection:storeGet(collectiblesKey)||{},gear:drive.gear,maxGearUsed:drive.maxGearUsed,gearMultipliers:[...drive.multipliers],discoveryIds:world.discovery.locations.map(p=>p.id),discoveryCenter:[...world.discovery.center],
       aerialReady:[...world.aerialTiles.values()].filter(t=>t.mesh).length,
       options:drive.choices(drive.edge?.to||drive.node,drive.edge||drive.previous).map(e=>({id:e.id,angle:world.screenAngle(pointAt(e,0).heading)}))})});
     let last=performance.now();function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;
       if(!paused()){const steps=Math.max(1,Math.ceil(timeScale));for(let i=0;i<steps;i++)drive.step(dt*timeScale/steps);}world.render(drive,dt);saveTimer+=dt;hudTimer+=dt;
-      if(hudTimer>.12){hudTimer=0;renderHud();if(!paused())emit('radius');}
+      if(hudTimer>.12){trailTimer+=hudTimer;hudTimer=0;renderHud();if(!paused()){emit('radius');tickDiscovery();}}
       if(saveTimer>2){saveTimer=0;if(started)save();}requestAnimationFrame(frame);}
     requestAnimationFrame(frame);
     if(directorMode)window.christmasDirectorApi={get drive(){return drive;},get mission(){return mission;},get world(){return world;},get campaign(){return campaign;},get progress(){return progress;},

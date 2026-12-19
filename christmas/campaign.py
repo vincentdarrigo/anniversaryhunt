@@ -130,4 +130,4 @@ def arrival_payload(pack, mission):
             "transition": resolve_scene(mission, "transition"),
             "campaignComplete": bool(final and campaign.get("complete", False)),
             "destination": {"node": mission["destination"]["node"], "point": mission["destination"]["worldPoint"],
-                            "stop": mission["destination"]["stop"]}}
+                            "stop": mission["destination"]["stop"], "name": mission["destination"]["name"]}}

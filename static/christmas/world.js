@@ -140,20 +140,24 @@ export class MiniatureWorld {
     const braking=(this.previousSpeed??drive.speed)-drive.speed;
     this.car.rotation.x+=(Math.max(-.035,Math.min(.035,braking*.018))-this.car.rotation.x)*Math.min(1,dt*10);this.previousSpeed=drive.speed;
     const exploring=this.style==='discovery'&&this.discovery;
-    const center=exploring?this.discovery.center:drive.point,half=exploring?this.discovery.half:this.normalHalf;
-    if(half!==this.viewHalf){this.viewHalf=half;this.camera.left=-half*this.width/this.height;this.camera.right=half*this.width/this.height;this.camera.top=half;this.camera.bottom=-half;this.camera.far=exploring?Math.max(1600,half*10):1600;this.camera.updateProjectionMatrix();}
+    const center=exploring?this.discovery.center:drive.point,want=exploring?this.discovery.half:this.normalHalf;
+    // Zoom eases between worlds (and while pinching) instead of jumping, so the camera stays continuous.
+    if(this.curHalf==null||this.first)this.curHalf=want;else this.curHalf+=(want-this.curHalf)*Math.min(1,dt*7);
+    if(Math.abs(this.curHalf-want)<.02*want)this.curHalf=want;
+    const half=this.curHalf;this.car.visible=!exploring;
+    if(half!==this.viewHalf){this.viewHalf=half;this.camera.left=-half*this.width/this.height;this.camera.right=half*this.width/this.height;this.camera.top=half;this.camera.bottom=-half;this.camera.far=Math.max(1600,half*10);this.camera.updateProjectionMatrix();}
     this.target.set(center[0],0,center[1]);
     if(this.first){this.follow.copy(this.target);this.first=false;}
     this.follow.lerp(this.target,Math.min(1,dt*5));
     // Fixed north-up, gently tilted overhead view; the car alone turns.
-    const mobile=innerWidth<700;this.camera.position.copy(this.follow).add(new THREE.Vector3(0,300,140).multiplyScalar(exploring?Math.max(1,half/180):1));
+    const mobile=innerWidth<700;this.camera.position.copy(this.follow).add(new THREE.Vector3(0,300,140).multiplyScalar(Math.max(1,half/180)));
     this.camera.lookAt(this.follow);this.camera.updateMatrixWorld();
     if(this.northArrow) {
       const center=this.follow.clone().project(this.camera);
       const north=this.follow.clone().add(new THREE.Vector3(0,0,-30)).project(this.camera);
       this.northArrow.style.transform=`rotate(${Math.atan2(north.x-center.x,north.y-center.y)}rad)`;
     }
-    this.animateTarget();this.renderer.render(this.scene,this.camera);
+    this.animateTarget();this.trail?.update(half,dt);this.renderer.render(this.scene,this.camera);
     if(['real','hybrid'].includes(this.style)){this.aerialFocus=[drive.point[0]+Math.sin(drive.heading)*drive.speed*5,drive.point[1]-Math.cos(drive.heading)*drive.speed*5];this.ensureAerial(drive.point);}
     const near=this.labelItems.filter(i=>Math.hypot(i.point[0]-drive.point[0],i.point[1]-drive.point[1])<380)
       .sort((a,b)=>Math.hypot(a.point[0]-drive.point[0],a.point[1]-drive.point[1])-Math.hypot(b.point[0]-drive.point[0],b.point[1]-drive.point[1]));
@@ -172,7 +176,7 @@ export class MiniatureWorld {
     if(current){const at=drive.edge?Math.min(current.length,drive.along+36):current.length;
       const anchor=pointAt(current,at).point,p=new THREE.Vector3(anchor[0],3,anchor[1]).project(this.camera);
       this.currentStreetLabel.textContent=current.name;this.currentStreetLabel.style.left=`${(p.x+1)*this.width/2}px`;this.currentStreetLabel.style.top=`${(-p.y+1)*this.height/2}px`;}
-    this.discovery?.render(drive.point);
+    this.discovery?.render(drive.point,drive.heading);
   }
   headingFromScreen(x,y){return Math.atan2(x,y);}
   // Screen position -> ground point (graph coordinates). Independent of zoom, so range checks use metres.
@@ -236,10 +240,9 @@ export class MiniatureWorld {
     if(request!==this.styleRequest)return null;
     this.applyStyle(style);return true;
   }
-  applyStyle(style){this.style=style;this.roadGroup.visible=['cartoon','discovery'].includes(style);this.townGroup.visible=['cartoon','discovery'].includes(style);this.aerialGroup.visible=['real','hybrid'].includes(style);this.aerialCenter=null;this.viewHalf=null;
+  applyStyle(style){this.style=style;this.roadGroup.visible=style==='cartoon';this.townGroup.visible=style==='cartoon';this.aerialGroup.visible=['real','hybrid'].includes(style);this.aerialCenter=null;this.viewHalf=null;
     if(this.discovery)this.discovery.group.visible=style==='discovery';
-    this.ground.material.color.set(style==='discovery'?'#e2e5c9':'#b8ce9f');
-    for(const [group,alpha] of [[this.roadGroup,style==='discovery'?.12:1],[this.townGroup,style==='discovery'?.1:1]])group.traverse(o=>{if(o.material){o.material.opacity=alpha;o.material.transparent=alpha<1;o.material.depthWrite=alpha===1;o.material.needsUpdate=true;}});
+    const night=style==='discovery',sky=night?'#030817':'#c4d9b5';this.scene.background.set(sky);this.renderer.setClearColor(sky);this.ground.visible=!night;
     const credit=document.getElementById('map-credit');if(credit){const link=(name,href)=>Object.assign(document.createElement('a'),{textContent:name,href,target:'_blank',rel:'noreferrer'});
       credit.replaceChildren(...(['real','hybrid'].includes(style)?['Imagery ',link('USGS / USDA NAIP','https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip'),' · ']:[]),'Map data © ',link('OpenStreetMap','https://www.openstreetmap.org/copyright'),' · ODbL');}}
   showRoadside(event){

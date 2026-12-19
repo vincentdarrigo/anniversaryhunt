@@ -22,5 +22,5 @@ def public_locations(locations, mission, graph, hidden=()):
             continue
         if not (min(xs)<=point[0]<=max(xs) and min(zs)<=point[1]<=max(zs)):
             continue
-        result.append({**{k:item[k] for k in ['id','name','kind','info','source','coordinateSource','asset','experiences','verifiedOn'] if k in item},'point':point})
+        result.append({**{k:item[k] for k in ['id','name','kind','info','source','coordinateSource','asset','experiences','verifiedOn','icon','color','illustration','animation','collectible','memoryEvent','hidden'] if k in item},'point':point})
     return result

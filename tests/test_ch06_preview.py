@@ -122,4 +122,4 @@ def test_build_identifier_shown_only_after_login(tmp_path, monkeypatch):
     c = preview(tmp_path).test_client()
     assert b"abc1234" not in c.get("/christmas/login").data
     c.post("/christmas/login", data={"password": PASSWORD})
-    assert "CH-07 · abc1234" in c.get("/christmas").get_data(as_text=True)
+    assert "CH-08 · abc1234" in c.get("/christmas").get_data(as_text=True)
