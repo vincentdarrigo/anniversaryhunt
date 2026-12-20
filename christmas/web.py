@@ -167,7 +167,7 @@ def protect_private_campaign():
 
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-<title>Private preview</title><style>
+<title>Private preview</title><link rel="icon" href="data:,"><style>
 body{margin:0;min-height:100svh;display:grid;place-items:center;background:#0f2a24;color:#f6f1de;font-family:system-ui,sans-serif}
 form{width:min(340px,86vw);display:grid;gap:14px;text-align:center}h1{font:normal 28px Georgia,serif;margin:0}
 input,button{font:inherit;font-size:18px;padding:14px;border-radius:12px;border:0}button{background:#e0a33a;font-weight:700}
