@@ -54,3 +54,34 @@ dialog.cartoon-dialog::backdrop{background:#0d1d1c}
 .checkpoint-note{margin:10px 0;padding:10px 12px;border:2px dashed #c98c6b;border-radius:12px;background:#fff6e3;color:#5a3d1b;text-align:left}
 .checkpoint-note strong{display:block;font-size:15px;margin-bottom:2px}
 .checkpoint-note[hidden]{display:none}
+
+/* Explicit story/driving presentation, shared by the player and Director. */
+#game-shell{height:100dvh}
+body[data-presentation=story] :is(header,#metrics,#dashboard,#controls,#gearbox,#scan-dock,#rescue-btn,#discovery-panel,#discovery-labels,#street-labels,#place-panel,#assist-chip,#toast,#imagery-status,.compass,footer,#build-id){display:none!important}
+#resume-session{position:fixed;z-index:100001;top:calc(8px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:92vw;min-height:44px;padding:10px 18px;border:2px solid #f7efd2;border-radius:12px;background:#183a34;color:#fff7d0;font:700 14px system-ui}
+body[data-presentation=story] #resume-session{top:calc(48px + env(safe-area-inset-top));font-size:12px;min-height:40px}
+body[data-presentation=story] dialog[open]:not(.cartoon-dialog):not(.dialogue){position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:100dvh;box-sizing:border-box;margin:0;border:0;border-radius:0;overflow:auto;padding:calc(70px + env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));z-index:80}
+body[data-presentation=story] dialog :is(.primary,.text-btn){min-height:44px}
+.dialogue .dlg-box{max-height:calc(100dvh - 100px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:auto}
+body[data-presentation=story] #director-panel{width:auto!important;max-width:calc(100vw - 24px)!important;max-height:45dvh!important}
+#director-panel>div:first-child> b>span{display:none}
+#director-panel:has(#d-body[hidden]){width:auto!important}
+body:has(#assist-chip:not([hidden])) #toast{display:none}
+body:has(#director-panel) .cartoon-stage{margin-top:calc(54px + env(safe-area-inset-top))}
+@media(max-width:700px){
+  header{inset:calc(6px + env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) auto max(8px,env(safe-area-inset-left))}
+  .wordmark{display:none}.top-actions{gap:5px}.top-actions>button,.top-actions select{min-height:44px}
+  #metrics{top:calc(56px + env(safe-area-inset-top));left:8px;right:8px;padding:7px 10px}#metrics strong{font-size:16px}
+  #imagery-status{top:calc(112px + env(safe-area-inset-top));left:8px;max-width:70vw}
+  #dashboard{left:8px;top:calc(138px + env(safe-area-inset-top));bottom:auto;padding:7px 10px;max-width:90vw}
+  #gearbox{left:max(8px,env(safe-area-inset-left));bottom:calc(60px + env(safe-area-inset-bottom));max-width:42vw;z-index:12}
+  #controls{right:max(10px,env(safe-area-inset-right));bottom:calc(52px + env(safe-area-inset-bottom))}
+  footer{bottom:max(8px,env(safe-area-inset-bottom));left:8px;right:8px}footer button{min-height:40px}
+  #toast{top:auto;bottom:calc(260px + env(safe-area-inset-bottom));left:8px;max-width:90vw;max-height:55px;overflow:auto;width:auto}
+  #director-panel{top:calc(6px + env(safe-area-inset-top))!important;left:8px!important;width:calc(100vw - 36px)!important;max-height:45dvh!important}
+  #assist-chip{bottom:calc(270px + env(safe-area-inset-bottom))}
+  body:has(#director-panel)[data-presentation=driving] header{top:calc(62px + env(safe-area-inset-top))}
+  body:has(#director-panel)[data-presentation=driving] #metrics{top:calc(114px + env(safe-area-inset-top))}
+  body:has(#director-panel)[data-presentation=driving] #imagery-status{top:calc(170px + env(safe-area-inset-top))}
+  body:has(#director-panel)[data-presentation=driving] #dashboard{top:calc(192px + env(safe-area-inset-top))}
+}

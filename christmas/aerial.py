@@ -13,22 +13,25 @@ _downloads = threading.BoundedSemaphore(4)
 _tile_locks = {}
 
 
-def tile_bounds(origin, x, z):
+def tile_bounds(origin, x, z, span=SPAN):
     lat, lon = origin
     east_scale = 111320 * math.cos(math.radians(lat))
-    return [lon+(x-.5)*SPAN/east_scale, lat-(z+.5)*SPAN/111320,
-            lon+(x+.5)*SPAN/east_scale, lat-(z-.5)*SPAN/111320]
+    return [lon+(x-.5)*span/east_scale, lat-(z+.5)*span/111320,
+            lon+(x+.5)*span/east_scale, lat-(z-.5)*span/111320]
 
 
-def cached_tile(directory, graph, x, z):
+def cached_tile(directory, graph, x, z, span=SPAN):
+    if span not in (SPAN, 8192):
+        raise ValueError('Unsupported imagery span')
     xs, zs = zip(*graph["nodes"].values())
-    if not (math.floor(min(xs)/SPAN)-1 <= x <= math.floor(max(xs)/SPAN)+1 and
-            math.floor(min(zs)/SPAN)-1 <= z <= math.floor(max(zs)/SPAN)+1):
+    if not (math.floor(min(xs)/span)-1 <= x <= math.floor(max(xs)/span)+1 and
+            math.floor(min(zs)/span)-1 <= z <= math.floor(max(zs)/span)+1):
         raise ValueError("Outside local chapter")
     origin_key='-'.join(str(v).replace('.','_') for v in graph['origin'])
-    path = Path(directory)/"aerial"/origin_key/f"naip-centered-aligned-{x}-{z}.jpg"
+    suffix = '' if span == SPAN else f'-span{span}'
+    path = Path(directory)/"aerial"/origin_key/f"naip-centered-aligned-{x}-{z}{suffix}.jpg"
     with _lock:
-        tile_lock = _tile_locks.setdefault((str(directory), origin_key, x, z), threading.Lock())
+        tile_lock = _tile_locks.setdefault((str(directory), origin_key, x, z, span), threading.Lock())
     # Abandoned browser requests must not form an unbounded server-side queue.
     # Return a retryable failure quickly while another request owns this tile.
     if path.exists():return path
@@ -36,12 +39,13 @@ def cached_tile(directory, graph, x, z):
     try:
         if path.exists():
             return path
-        bbox = tile_bounds(graph["origin"], x, z)
+        bbox = tile_bounds(graph["origin"], x, z, span)
         params = {"bbox": ",".join(map(str, bbox)), "bboxSR": 4326, "imageSR": 4326,
                   "size": "1024,1024", "format": "jpg", "f": "image", "adjustAspectRatio": "false", "interpolation": "RSP_BilinearInterpolation"}
         if not _downloads.acquire(timeout=1):raise TimeoutError('Imagery slots busy')
         try:
-            for endpoint in (PROVIDER,FALLBACK):
+            endpoints = (PROVIDER,FALLBACK) if span == SPAN else (FALLBACK,PROVIDER)
+            for endpoint in endpoints:
                 try:
                     options=dict(params)
                     if endpoint==FALLBACK:
@@ -55,7 +59,7 @@ def cached_tile(directory, graph, x, z):
                     if not data.startswith(b'\xff\xd8') or len(data)>4_000_000:raise ValueError('Provider returned no JPEG')
                     break
                 except (OSError,ValueError):
-                    if endpoint==FALLBACK:
+                    if endpoint==endpoints[-1]:
                         raise
         finally:
             _downloads.release()

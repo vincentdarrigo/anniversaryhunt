@@ -27,7 +27,7 @@ export class MiniatureWorld {
     this.makeLabels();this.resizeObserver=new ResizeObserver(()=>this.resize());this.resizeObserver.observe(element);this.resize();
   }
   mat(color) {return new THREE.MeshStandardMaterial({color,roughness:1,metalness:0});}
-  dispose(){this.discovery?.inputAbort?.abort();this.style='disposed';this.disposed=true;this.styleRequest=(this.styleRequest||0)+1;this.resizeObserver.disconnect();this.aerialQueue.splice(0).forEach(j=>j.cancel?.());for(const item of this.aerialTiles.values())item.abort?.();this.scene.traverse(o=>{o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material]){m?.map?.dispose();m?.dispose();}});this.renderer.dispose();this.renderer.domElement.remove();this.labels.replaceChildren();}
+  dispose(){this.discovery?.inputAbort?.abort();this.style='disposed';this.disposed=true;this.overviewAbort?.();this.styleRequest=(this.styleRequest||0)+1;this.resizeObserver.disconnect();this.aerialQueue.splice(0).forEach(j=>j.cancel?.());for(const item of this.aerialTiles.values())item.abort?.();this.scene.traverse(o=>{o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material]){m?.map?.dispose();m?.dispose();}});this.renderer.dispose();this.renderer.domElement.remove();this.labels.replaceChildren();}
   box(w,h,d,color,x=0,y=0,z=0) {
     const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),this.mat(color));
     mesh.position.set(x,y,z);return mesh;
@@ -126,7 +126,7 @@ export class MiniatureWorld {
     }
   }
   resize() {
-    const w=this.element.clientWidth,h=this.element.clientHeight;this.width=w;this.height=h;
+    const w=this.element.clientWidth,h=this.element.clientHeight;if(!w||!h)return;this.width=w;this.height=h;
     this.renderer.setSize(w,h,false);const half=h<600?95:innerWidth<700?135:180;
     this.camera.left=-half*w/h;this.camera.right=half*w/h;this.camera.top=half;this.camera.bottom=-half;
     this.normalHalf=half;this.viewHalf=null;this.camera.updateProjectionMatrix();
@@ -227,37 +227,73 @@ export class MiniatureWorld {
     }});this.pumpAerial();}).catch(error=>{if(this.aerialTiles.get(key)===item)this.aerialTiles.delete(key);throw error;});return item.promise;
   }
   pumpAerial(){
-    if(this.disposed)return;const focus=[this.car?.position.x??this.target.x,this.car?.position.z??this.target.z],cx=Math.round(focus[0]/512),cz=Math.round(focus[1]/512);
+    if(this.disposed)return;const focus=this.aerialWanted||[this.car?.position.x??this.target.x,this.car?.position.z??this.target.z],cx=Math.round(focus[0]/512),cz=Math.round(focus[1]/512);
     this.aerialQueue.sort((a,b)=>Math.hypot(a.x*512-focus[0],a.z*512-focus[1])-Math.hypot(b.x*512-focus[0],b.z*512-focus[1]));
     while(this.aerialActive<2&&this.aerialQueue.length){
       // The photograph under the car gets a slot before speculative neighbors.
       const current=this.aerialTiles.get(`${cx}:${cz}`);let index=0;
-      if(!current?.mesh){index=this.aerialQueue.findIndex(j=>j.x===cx&&j.z===cz);if(index<0)return;}
+      if(!current?.mesh&&!current?.started){const under=this.aerialQueue.findIndex(j=>j.x===cx&&j.z===cz);if(under>=0)index=under;}
       this.aerialActive++;this.aerialQueue.splice(index,1)[0].start();
     }
   }
   ensureAerial(point){
+    this.aerialWanted=[...point];
     const x=Math.round(point[0]/512),z=Math.round(point[1]/512),key=`${x}:${z}`;
     // Revisit holes while stationary as well as after crossing a cell boundary.
     // Keep an aligned road map beneath imagery, so a slow tile is never blank terrain.
     this.roadGroup.visible=true;
-    if(performance.now()<(this.nextAerialCheck||0))return;this.nextAerialCheck=performance.now()+1000;this.aerialCenter=key;
-    const ready=!!this.aerialTiles.get(key)?.mesh;if(ready!==this.imageryReady){this.imageryReady=ready;window.dispatchEvent(new CustomEvent('ch-aerial-state',{detail:{ready}}));}
-    const pending=[];for(const job of this.aerialQueue){if(Math.abs(job.x-x)>3||Math.abs(job.z-z)>3)job.cancel();else pending.push(job);}this.aerialQueue=pending;
-    for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);if(item.started&&(Math.abs(tx-x)>2||Math.abs(tz-z)>2))item.abort?.();}
+    if(performance.now()<(this.nextAerialCheck||0))return;
+    const now=performance.now(),sample=this.aerialSample;
+    this.aerialTravelSpeed=sample?Math.hypot(point[0]-sample.point[0],point[1]-sample.point[1])/Math.max(.1,(now-sample.at)/1000):0;
+    this.aerialSample={point:[...point],at:now};const fast=this.aerialTravelSpeed>160;
+    this.nextAerialCheck=now+1000;this.aerialCenter=key;
+    this.ensureOverview(point);
+    const ready=!!this.aerialTiles.get(key)?.mesh||[...(this.overviewTiles?.values()||[])].some(t=>t.mesh&&Math.abs(t.mesh.position.x-point[0])<4096&&Math.abs(t.mesh.position.z-point[1])<4096);if(ready!==this.imageryReady){this.imageryReady=ready;window.dispatchEvent(new CustomEvent('ch-aerial-state',{detail:{ready}}));}
+    const pending=[];for(const job of this.aerialQueue){if(fast||Math.abs(job.x-x)>3||Math.abs(job.z-z)>3)job.cancel();else pending.push(job);}this.aerialQueue=pending;
+    for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);if(!fast&&item.started&&(Math.abs(tx-x)>2||Math.abs(tz-z)>2))item.abort?.();}
     const current=this.aerialTiles.get(key);
-    if(!current?.mesh&&!current?.started&&this.aerialActive>=2){const obsolete=[...this.aerialTiles].filter(([id,t])=>t.started&&id!==key).sort(([a],[b])=>{const [ax,az]=a.split(':').map(Number),[bx,bz]=b.split(':').map(Number);return Math.hypot(bx-x,bz-z)-Math.hypot(ax-x,az-z);});obsolete[0]?.[1].abort?.();}
+    if(!fast&&!current?.mesh&&!current?.started&&this.aerialActive>=2){const obsolete=[...this.aerialTiles].filter(([id,t])=>t.started&&id!==key).sort(([a],[b])=>{const [ax,az]=a.split(':').map(Number),[bx,bz]=b.split(':').map(Number);return Math.hypot(bx-x,bz-z)-Math.hypot(ax-x,az-z);});obsolete[0]?.[1].abort?.();}
     this.aerialRetry??=new Map();
-    const request=(tx,tz)=>{const id=`${tx}:${tz}`,retry=this.aerialRetry.get(id);if(retry&&retry.at>performance.now())return;
-      this.loadAerial(tx,tz).then(()=>this.aerialRetry.delete(id)).catch(()=>{const tries=(retry?.tries||0)+1;this.aerialRetry.set(id,{tries,at:performance.now()+(tries%3===0?(id===key?15000:60000):Math.min(15000,2000*tries))});});};
-    request(x,z);
+    const request=(tx,tz)=>{const id=`${tx}:${tz}`,retry=this.aerialRetry.get(id);
+      // A speculative failure must not impose its 60 s cooldown once it becomes
+      // the photograph under the car (style toggling used to bypass that wait).
+      if(id===key&&retry&&!retry.current){retry.current=true;retry.at=Math.min(retry.at,performance.now()+2000);}
+      if(this.aerialTiles.has(id)||(retry&&retry.at>performance.now()))return;
+      this.loadAerial(tx,tz).then(()=>this.aerialRetry.delete(id)).catch(()=>{const tries=(retry?.tries||0)+1;this.aerialRetry.set(id,{tries,current:id===key,at:performance.now()+(tries%3===0?(id===key?15000:60000):Math.min(15000,2000*tries))});});};
+    if(!fast){request(x,z);
     for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)request(x+dx,z+dz);
     // Prefetch in the actual direction of motion, not toward the hidden destination.
-    const [fx,fz]=this.aerialFocus||point;request(Math.round(fx/512),Math.round(fz/512));
+    const [fx,fz]=this.aerialFocus||point;request(Math.round(fx/512),Math.round(fz/512));}
     for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);
       // Do not discard old coverage until the current neighborhood has loaded.
-      if(item.mesh&&[...this.aerialTiles.values()].filter(t=>t.mesh).length>16&&(Math.abs(tx-x)>1||Math.abs(tz-z)>1)){item.mesh.material.map.dispose();item.mesh.material.dispose();item.mesh.geometry.dispose();this.aerialGroup.remove(item.mesh);this.aerialTiles.delete(id);}}
+      if(item.mesh&&[...this.aerialTiles.values()].filter(t=>t.mesh).length>12&&(Math.abs(tx-x)>1||Math.abs(tz-z)>1)){item.mesh.material.map.dispose();item.mesh.material.dispose();item.mesh.geometry.dispose();this.aerialGroup.remove(item.mesh);this.aerialTiles.delete(id);}}
     for(const id of this.aerialRetry.keys()){const [tx,tz]=id.split(':').map(Number);if(Math.abs(tx-x)>4||Math.abs(tz-z)>4)this.aerialRetry.delete(id);}
+    this.pumpAerial();
+  }
+  // Aligned, lower-resolution coverage beneath detail tiles. At Cruise speeds a
+  // new 512 m export cannot arrive at every boundary; never stretch old photos.
+  ensureOverview(point){
+    this.overviewTiles??=new Map();if(this.overviewBusy||this.disposed)return;
+    const span=8192,cx=Math.round(point[0]/span),cz=Math.round(point[1]/span);
+    const wanted=[[cx,cz]];
+    const lead=this.aerialFocus||point,look=point.map((v,i)=>v+Math.max(-8192,Math.min(8192,(lead[i]-v)*10)));
+    wanted.push([Math.round(look[0]/span),Math.round(look[1]/span)]);
+    for(const [axis,value] of point.entries())if(Math.abs(value-[cx,cz][axis]*span)>span/2-900){const p=[cx,cz];p[axis]+=Math.sign(value-p[axis]*span);wanted.push(p);}
+    for(const [x,z] of wanted){
+      const key=`${x}:${z}`,old=this.overviewTiles.get(key);if(old?.mesh||old?.retryAt>performance.now())continue;
+      const item={tries:(old?.tries||0)+1};this.overviewTiles.set(key,item);this.overviewBusy=true;
+      let settled=false;const done=()=>{clearTimeout(timer);this.overviewBusy=false;};
+      const fail=()=>{if(settled)return;settled=true;done();item.retryAt=performance.now()+Math.min(15000,item.tries*2000);};
+      const timer=setTimeout(()=>{image.removeAttribute('src');fail();},45000);
+      const query=this.aerialQuery?`${this.aerialQuery}&span=${span}`:`?span=${span}`;
+      const image=new THREE.ImageLoader().load(`/api/christmas/aerial/${x}/${z}.jpg${query}`,loaded=>{
+        if(settled||this.disposed)return;settled=true;done();const texture=new THREE.Texture(loaded);texture.needsUpdate=true;texture.colorSpace=THREE.SRGBColorSpace;
+        const mesh=new THREE.Mesh(new THREE.PlaneGeometry(span,span),new THREE.MeshBasicMaterial({map:texture}));mesh.rotation.x=-Math.PI/2;mesh.position.set(x*span,-.045,z*span);this.aerialGroup.add(mesh);item.mesh=mesh;
+        const at=this.aerialWanted||point,ordered=[...this.overviewTiles].sort(([,a],[,b])=>(b.mesh?Math.hypot(b.mesh.position.x-at[0],b.mesh.position.z-at[1]):Infinity)-(a.mesh?Math.hypot(a.mesh.position.x-at[0],a.mesh.position.z-at[1]):Infinity));
+        for(const [id,t] of ordered)if(id!==key&&this.overviewTiles.size>4){if(t.mesh){this.aerialGroup.remove(t.mesh);t.mesh.material.map.dispose();t.mesh.material.dispose();t.mesh.geometry.dispose();}this.overviewTiles.delete(id);}
+      },undefined,fail);
+      this.overviewAbort=()=>{image.removeAttribute('src');fail();};break;
+    }
   }
   async setStyle(style){
     const request=this.styleRequest=(this.styleRequest||0)+1;

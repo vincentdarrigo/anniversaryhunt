@@ -33,6 +33,9 @@ export class DialoguePlayer {
     this.active=true;const {root,el}=this;let index=0,timer=0,started=0,line=null,audio=[];
     const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
     const stopAudio=()=>{for(const a of audio){try{a.pause();}catch{}}audio=[];};
+    let suspendedAt=null,resumeAudio=[];
+    this.suspend=()=>{if(suspendedAt!==null)return;suspendedAt=performance.now();resumeAudio=audio.filter(a=>!a.paused);for(const a of resumeAudio)a.pause();};
+    this.resume=()=>{if(suspendedAt===null)return;started+=performance.now()-suspendedAt;suspendedAt=null;for(const a of resumeAudio)a.play?.().catch(()=>{});resumeAudio=[];};
     const sound=(src,loop=false)=>{const u=this.url(src);if(!u||options.muted)return;try{const a=new Audio(u);a.loop=loop;a.addEventListener('error',()=>{});audio.push(a);a.play?.().catch(()=>{});}catch{}};
     // Background: {src?, color?, label?, placeholder?, credit?}. A placeholder or credit is always labelled
     // on screen; a missing/broken image simply leaves the plain gradient. Art is data, never engine code.
@@ -57,12 +60,12 @@ export class DialoguePlayer {
       if(line.sfx)sound(line.sfx.src||line.sfx);if(line.audio)sound(line.audio.src||line.audio);
       el.text.textContent='';el.next.textContent=index===scene.lines.length-1?'Done ▸':'Continue ▸';
       cancelAnimationFrame(timer);
-      const tick=()=>{const visible=reduce?line.text:revealed(line.text,(performance.now()-started)/1000,this.cps);el.text.textContent=visible;
+      const tick=()=>{const visible=reduce?line.text:revealed(line.text,((suspendedAt??performance.now())-started)/1000,this.cps);el.text.textContent=visible;
         if(visible.length<line.text.length)timer=requestAnimationFrame(tick);};tick();
     };
     return new Promise(resolve=>{
       const finish=result=>{cancelAnimationFrame(timer);document.removeEventListener('keydown',key,true);el.next.onclick=null;el.skip.onclick=null;el.box.onclick=null;
-        stopAudio();this.active=false;if(root.open)root.close();resolve(result);};
+        stopAudio();this.suspend=this.resume=null;this.active=false;if(root.open)root.close();resolve(result);};
       const advance=()=>{
         if(el.text.textContent.length<line.text.length){cancelAnimationFrame(timer);el.text.textContent=line.text;return;}
         if(++index>=scene.lines.length)finish('finished');else show();};

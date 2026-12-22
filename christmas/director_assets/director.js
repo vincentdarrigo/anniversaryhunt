@@ -37,6 +37,9 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
   <details><summary>Jump to a scene (preview only, not a test)</summary><select id="d-jump-mission"></select> <select id="d-jump-slot"><option value="arrival">Arrival cartoon</option><option value="opening">Opening cartoon</option></select> <button id="d-jump">Play</button></details>
   <button id="d-download">Download report</button> <button id="d-send">Save report on server</button></div>`;
   document.body.appendChild(panel);
+  const quick=document.createElement('button');quick.id='d-quick-pause';quick.textContent='Ⅱ';quick.setAttribute('aria-label','Pause Cruise');panel.firstElementChild.insertBefore(quick,$('d-min'));
+  quick.onclick=()=>$('d-pause').click();
+  window.addEventListener('ch-presentation',e=>{if(e.detail.mode==='story'&&innerWidth<700)$('d-body').hidden=true;});
   for(const b of panel.querySelectorAll('button'))b.style.cssText+='font:12px system-ui;padding:6px 8px;margin:2px;border-radius:6px;border:0;background:#2b4a5c;color:#fff';
   const titles={...(api.campaign?.titles||{})};          // the campaign index carries the stop names for a Director
   const label=(id,i)=>`Stop ${i+1}${titles[id]?': '+titles[id]:''} (${id})`;
@@ -49,11 +52,14 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
   };
   fillLists();
   $('d-min').onclick=()=>{const b=$('d-body');b.hidden=!b.hidden;};
+  if(innerWidth<700)$('d-body').hidden=true;
+  window.addEventListener('ch-lifecycle',e=>{if(e.detail.hidden&&state.running&&!state.paused){state.paused=true;state.pausedAt=Date.now();api.setManualPaused(true);api.cartoons?.pause();log('pause',{message:'Application backgrounded; resume Cruise explicitly'});}});
   function render(){
     $('d-status').textContent=state.running?`${state.paused?'PAUSED · ':state.turbo?'NEXT DESTINATION · ':'RUNNING · '}${state.current||''} · ${state.speed}× · ${fmt((Date.now()-state.runStart)/1000)}`:'Idle';
     $('d-log').textContent=state.log.slice(-14).map(r=>`${String(r.at).padStart(6)}s ${r.type}${r.mission?' '+r.mission:''}${r.message?': '+r.message:''}${r.sim!==undefined?` sim ${fmt(r.sim)} ${r.distance} m`:''}`).join('\n');
     $('d-run').disabled=state.running;$('d-pause').disabled=!state.running;$('d-stop').disabled=!state.running;$('d-next').disabled=!state.running||state.paused;$('d-jump').disabled=state.running;
     $('d-pause').textContent=state.paused?'▶ Resume':'Ⅱ Pause';
+    quick.disabled=!state.running;quick.textContent=state.paused?'▶':'Ⅱ';quick.setAttribute('aria-label',state.paused?'Resume Cruise':'Pause Cruise');
   }
   const report=()=>({generatedAt:new Date().toISOString(),build:$('build-id')?.textContent||null,
     options:{scope:state.scope,from:campaignIds[Number($('d-from').value)-1]||null,until:state.until,speed:state.speed,sceneSpeed:state.sceneSpeed,autoDialogue:state.autoDialogue,skipCinematics:state.skipCinematics,everything},
@@ -72,7 +78,11 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
   $('d-go').onclick=()=>{const n=Number($('d-from').value)||1,u=new URLSearchParams();if(n>1)u.set('stop',n);if(everything)u.set('scope','all');
     u.set('cruise','1');u.set('dspeed',state.speed);u.set('cspeed',state.sceneSpeed);u.set('until',$('d-until').value);if(state.cartoon)u.set('cartoon','1');api.resetAll();location.search=u.toString();};
   $('d-pause').onclick=()=>{state.paused=!state.paused;api.setManualPaused(state.paused);
-    if(state.paused){api.drive.cancelAssist('cancelled');api.cartoons?.pause();}else{api.cartoons?.resume();state.lastProgress.t=Date.now();}log(state.paused?'pause':'resume');};
+    if(state.paused){state.pausedAt=Date.now();api.drive.cancelAssist('cancelled');api.cartoons?.pause();}else{
+      const gap=state.pausedAt?Date.now()-state.pausedAt:0;
+      for(const key of ['runStart','current_started','lineAt','clueAt','cartoonEndAt','victoryAt'])if(state[key])state[key]+=gap;
+      if(lastAction)lastAction+=gap;state.pausedAt=0;api.cartoons?.resume();state.lastProgress.t=Date.now();
+    }log(state.paused?'pause':'resume');};
   $('d-next').onclick=()=>{if(!state.running||state.paused)return;state.turbo={mission:api.mission.id,arrived:api.drive.state==='arrived'};api.setTimeScale(32);log('next-destination',{mission:api.mission.id});};
   $('d-stop').onclick=()=>stop('stopped by tester');
   $('d-run').onclick=()=>{state.running=true;state.paused=false;state.turbo=null;state.runStart=Date.now();state.log=[];state.errors=[];state.clueShown=null;state.cartoonKey=null;

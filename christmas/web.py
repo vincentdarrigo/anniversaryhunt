@@ -22,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-13"
+RELEASE = "CH-14"
 
 
 def build_id():
@@ -418,13 +418,17 @@ def aerial_tile(x, z):
     from .aerial import cached_tile
     _, graph, directory, _ = active_scope()
     try:
-        path = cached_tile(directory, graph, x, z)
+        path = cached_tile(directory, graph, x, z, span=request.args.get('span', 512, type=int))
         response=send_file(path, mimetype='image/jpeg')
         source=path.with_suffix('.source')
         response.headers['X-Imagery-Source']=source.read_text(encoding='ascii') if source.exists() else 'USGS NAIP Plus'
         return response
-    except Exception:
-        return jsonify({"error": "Aerial imagery unavailable; Cartoon World remains available."}), 503
+    except Exception as error:
+        response=jsonify({"error": "Aerial imagery unavailable; aligned roads remain available."})
+        response.status_code=503
+        response.headers['Retry-After']='3'
+        response.headers['X-Imagery-Error']=type(error).__name__
+        return response
 
 
 @bp.get("/api/christmas/water")

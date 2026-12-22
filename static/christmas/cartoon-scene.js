@@ -35,6 +35,8 @@ export class CartoonStage{
   get state(){const c=this.cartoon;return {active:this.active,playing:!!c?.playing,ended:this.ended,t:c?.t||0,duration:c?.duration||0,title:this.el.title.textContent};}
   setSpeed(v){this.speed=Math.max(.25,Math.min(4,Number(v)||1));if(this.cartoon)this.cartoon.speed=this.speed;}
   pause(){this.cartoon?.pause();}
+  suspend(){if(this.suspended)return;this.suspended=true;this.resumeAfterSuspend=!!this.cartoon?.playing;this.cartoon?.pause();}
+  resumeFromSuspend(){if(!this.suspended)return;this.suspended=false;if(this.resumeAfterSuspend)this.resume();this.resumeAfterSuspend=false;}
   resume(){if(this.cartoon&&!this.ended)this.cartoon.play();}
   play(ref,{autoplay=!matchMedia('(prefers-reduced-motion: reduce)').matches}={}){
     if(!ref?.src)return Promise.resolve('empty');
@@ -62,7 +64,7 @@ export class CartoonStage{
         el.play.onclick=()=>{const c=this.cartoon;if(!c)return;if(this.ended){this.ended=false;el.done.hidden=true;c.restart();}else c.playing?c.pause():c.play();};
         el.replay.onclick=()=>{this.ended=false;el.done.hidden=true;this.cartoon?.restart();};
         el.skip.onclick=()=>{skipped=true;this.cartoon?.skip();};
-        if(autoplay)this.cartoon.play();else{paint('paused');el.play.focus({preventScroll:true});}
+        if(autoplay&&!this.suspended)this.cartoon.play();else{if(this.suspended)this.resumeAfterSuspend=autoplay;paint('paused');el.play.focus({preventScroll:true});}
       }).catch(error=>{console.error(error);finish('error');});
     });
   }
