@@ -14,12 +14,19 @@ export function newProgress(campaignId){
 const isObject=v=>v&&typeof v==='object'&&!Array.isArray(v);
 export function normalizeProgress(raw,campaignId,missionIds){
   const base=newProgress(campaignId);if(!isObject(raw)||raw.campaignId!==campaignId)return base;
+  const valid=c=>isObject(c)&&Number.isFinite(c.time)&&Number.isFinite(c.distance);
   const completed={};
-  for(const id of missionIds){const c=raw.completed?.[id];if(isObject(c)&&Number.isFinite(c.time)&&Number.isFinite(c.distance))completed[id]={...c};}
-  // Missions unlock strictly in order: drop anything after the first gap.
+  for(const id of missionIds){const c=raw.completed?.[id];if(valid(c))completed[id]={...c};}
+  // Missions unlock strictly in order: anything after the first gap is not counted.
   const ordered={};for(const id of missionIds){if(!completed[id])break;ordered[id]=completed[id];}
-  const visited=(Array.isArray(raw.visited)?raw.visited:[]).filter(v=>isObject(v)&&typeof v.mission==='string'&&ordered[v.mission]);
-  return {...base,completed:ordered,visited,
+  const allVisits=(Array.isArray(raw.visited)?raw.visited:[]).filter(v=>isObject(v)&&typeof v.mission==='string');
+  const visited=allVisits.filter(v=>ordered[v.mission]);
+  // A reordered route never destroys a save: finishes that no longer fit the order (or belong to stops that left the
+  // route) are kept here, untouched, instead of being deleted. They are history only; they never skip a stop.
+  const archived=isObject(raw.archived)?Object.fromEntries(Object.entries(raw.archived).filter(([,a])=>isObject(a)&&valid(a.completed))):{};
+  for(const [id,c] of Object.entries(isObject(raw.completed)?raw.completed:{}))
+    if(!ordered[id]&&valid(c)&&!archived[id])archived[id]={completed:{...c},visited:allVisits.filter(v=>v.mission===id),archivedAt:new Date().toISOString()};
+  return {...base,completed:ordered,visited,...(Object.keys(archived).length?{archived}:{}),
     position:isObject(raw.position)&&Array.isArray(raw.position.point)&&raw.position.point.every(Number.isFinite)?raw.position:null,
     scenesSeen:(Array.isArray(raw.scenesSeen)?raw.scenesSeen:[]).filter(x=>typeof x==='string'),
     pending:typeof raw.pending==='string'&&ordered[raw.pending]?raw.pending:null,

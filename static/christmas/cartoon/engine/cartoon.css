@@ -1,0 +1,48 @@
+/* Cartoon player styles: the drawing (SVG) + the hand-lettered bubbles, captions, phone call and pencil (HTML on top).
+   Reusable as-is in the game; the Lab only adds its own controls around it. */
+.cartoon { position: relative; overflow: hidden; background: #f4fbfd; --ink: #3a2b2b; --u: 7px;
+  --hand: 'Segoe Print', 'Ink Free', 'Chalkboard SE', 'Marker Felt', 'Comic Sans MS', cursive; user-select: none; -webkit-user-select: none; }
+.cartoon-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.cartoon .ink { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.cartoon .dot { stroke: none; }
+.cartoon .dot:not([fill]) { fill: var(--ink); }
+.cartoon .hand { font-family: var(--hand); }
+.cartoon .fx { pointer-events: none; }
+
+.cartoon [hidden] { display: none !important; }
+.cartoon-hud { position: absolute; inset: 0; pointer-events: none; font-family: var(--hand); color: var(--ink); }
+.hud-tails { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hud-tails .tail path, .hud-tails .tail circle { fill: #fffdf8; stroke: var(--ink); stroke-width: 2.6; stroke-linejoin: round; }
+.hud-tails .tail.k-phone path { fill: #eef5ff; }
+
+.bub { position: absolute; left: 0; top: 0; max-width: min(44%, 30em); padding: .7em 1em .75em; font-size: clamp(14px, calc(var(--u) * 2.7), 25px);
+  line-height: 1.32; will-change: transform, opacity; }
+.cartoon.portrait .bub { max-width: 84%; font-size: clamp(14px, calc(var(--u) * 3.9), 21px); }
+.bub .line { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; z-index: -1; }
+.bub .line path { fill: #fffdf8; stroke: var(--ink); stroke-width: 2.6; stroke-linejoin: round; stroke-dasharray: 1 1; }
+.bub { isolation: isolate; }
+.bub.k-phone .line path { fill: #eef5ff; }
+.bub.k-thought { padding: .9em 1.25em .95em; font-style: italic; }
+.bub.k-caption { max-width: min(76%, 40em); font-size: clamp(14px, calc(var(--u) * 2.4), 22px); text-align: center; }
+.cartoon.portrait .bub.k-caption { max-width: 92%; }
+.bub.k-caption .line path { fill: #fff6dc; }
+.bub .who { display: block; font-size: .66em; letter-spacing: .04em; text-transform: uppercase; opacity: .75; margin-bottom: .1em; font-style: normal; }
+.bub .txt .w { display: inline-block; white-space: nowrap; }
+.bub .txt .w span { opacity: 0; }
+.bub .txt .w span.on { opacity: 1; }
+.bub .tag { position: absolute; right: .9em; bottom: -.85em; font: 600 10px/1 system-ui, sans-serif; font-style: normal; padding: 3px 6px; border-radius: 9px;
+  border: 1.5px solid var(--ink); background: #fff; letter-spacing: .03em; white-space: nowrap; }
+.bub .tag.ph { background: #ffe1a8; }
+.bub .tag.src { background: #d8f3dc; }
+
+.call { position: absolute; right: 3%; top: 3%; width: clamp(104px, 19%, 190px); padding: 4px 4px 6px; background: #eaf2ff; border: 3px solid var(--ink);
+  border-radius: 20px; transform-origin: 85% 15%; box-shadow: 3px 4px 0 rgba(58, 43, 43, .18); text-align: center; }
+.cartoon.portrait .call { width: clamp(96px, 30%, 160px); }
+.call svg { width: 100%; display: block; overflow: visible; }
+.call b { display: block; font: 700 clamp(11px, calc(var(--u) * 1.8), 15px)/1.1 var(--hand); }
+.call-ring { position: absolute; inset: -9px; border: 3px dashed #4f7ec9; border-radius: 26px; opacity: 0; }
+
+.pencil { position: absolute; left: 0; top: 0; width: 34px; height: 34px; margin: -29px 0 0 -5px; filter: drop-shadow(2px 3px 1px rgba(0, 0, 0, .18)); will-change: transform; }
+.pencil svg { width: 100%; height: 100%; display: block; }
+
+@media (prefers-reduced-motion: reduce) { .pencil { display: none; } }

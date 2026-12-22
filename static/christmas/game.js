@@ -14,6 +14,7 @@ import {PersonalRecords} from './records.js';
 import {pointAt} from './road-engine.js';
 import * as Campaign from './campaign.js';
 import {DialoguePlayer} from './dialogue.js';
+import {CartoonStage} from './cartoon-scene.js';
 
 const $=id=>document.getElementById(id),mi=value=>Number.isFinite(value)?`${(value/METERS_PER_MILE).toFixed(2)} mi`:'— mi';
 const time=value=>`${Math.floor(value/60)}:${String(Math.floor(value%60)).padStart(2,'0')}`;
@@ -24,7 +25,7 @@ const store=directorMode?{getItem:k=>localStorage.getItem('director:'+k),setItem
 let router=null,play={mode:'arcade',assistMiles:ASSIST_DEFAULT_MILES},timeScale=1;
 let drive,world,mission,graph,stick,director,records,legacyRecords,saveKey,runId,campaignKey,manualPaused=true,saveTimer=0,hudTimer=0,completionPending=false,started=false;
 let scans=Scans.newScans(),scanBusy=false,baseLocations=[],trailTimer=0;
-let campaign=null,progress=null,scope='',dialogue=null,missionLoading=false;
+let campaign=null,progress=null,scope='',dialogue=null,cartoons=null,missionLoading=false;
 let freeRoam=false;
 const url=(path,id)=>{const q=[scope,id&&scope?`mission=${encodeURIComponent(id)}`:''].filter(Boolean).join('&');return q?`${path}${path.includes('?')?'&':'?'}${q}`:path;};
 const mediaUrl=src=>typeof src==='string'&&src.startsWith('/api/christmas/media/')?(scope?`${src}${src.includes('?')?'&':'?'}${scope}`:src):null;
@@ -38,7 +39,8 @@ async function fetchJson(url,options={}){const response=await fetch(url,{...opti
 function storeGet(key){try{return JSON.parse(store.getItem(key));}catch{return null;}}
 function storeSet(key,value){try{store.setItem(key,JSON.stringify(value));}catch{toast('Saving is unavailable. You can still drive this visit.');}}
 function saveScans(){if(mission)storeSet(Scans.scanKey(mission.id),scans);}
-function save(){if(!drive||freeRoam)return;saveScans();storeSet(`our_world:christmas:${mission.id}:rescues:v1`,drive.rescueCharges);storeSet(saveKey,{...drive.save(),runId,eventsFired:[...(director?.mission||[])],eventCooldowns:[...(director?.last||[])],eventInside:[...(director?.inside||[])]});storeSet(campaignKey,[...campaignFired]);}
+// A drive that was never started is not saved: closing the page before Start must not turn the opening into "Continue".
+function save(){if(!drive||freeRoam||!started)return;saveScans();storeSet(`our_world:christmas:${mission.id}:rescues:v1`,drive.rescueCharges);storeSet(saveKey,{...drive.save(),runId,eventsFired:[...(director?.mission||[])],eventCooldowns:[...(director?.last||[])],eventInside:[...(director?.inside||[])]});storeSet(campaignKey,[...campaignFired]);}
 function readPlay(){const p=storeGet(PLAY_KEY)||{};return {mode:p.mode==='realistic'?'realistic':'arcade',assistMiles:Number.isFinite(p.assistMiles)?Math.max(.1,Math.min(2,p.assistMiles)):ASSIST_DEFAULT_MILES};}
 function buildDrive(mode){const g=drivingGraph(graph,mode);router=new AssistRouter(g);const d=new RescueDrive(g,mission,notify,mission.drivingDefaults||PRESETS.Normal);d.rescueWater=world?.rescueWater||{};d.restoredFromSave=false;return d;}
 function writePlay(p){$('mode-setting').value=p.mode;$('assist-setting').value=p.assistMiles;}
@@ -101,6 +103,21 @@ async function playScene(scene,key){
   try{result=await dialogue.play(scene,campaign?.characters||{});}catch(error){console.error(error);}
   if(key&&progress){progress=Campaign.markSeen(progress,key);saveProgress();}renderHud();return result;
 }
+// CH-13: a stop's cartoon. 'finished'/'skipped' mean it was shown; anything else falls back to the written scenes.
+async function playCartoon(ref,key){
+  if(!ref||!cartoons)return 'empty';clearInput();let result='error';
+  try{result=await cartoons.play(ref);}catch(error){console.error(error);}
+  const shown=result==='finished'||result==='skipped';
+  if(shown&&key&&progress){progress=Campaign.markSeen(progress,key);saveProgress();}
+  if(!shown&&result!=='empty')toast('The cartoon could not load, so here is the conversation instead.');
+  renderHud();return shown?result:'fallback';
+}
+const replacedBy=(ref,result)=>new Set(result==='finished'||result==='skipped'?ref?.replaces||[]:[]);
+async function playOpening(key){
+  const ref=mission.openingCartoon,result=ref?await playCartoon(ref,key&&`${mission.id}:cartoon:opening`):'empty';
+  if(replacedBy(ref,result).has('opening')){if(key&&progress){progress=Campaign.markSeen(progress,key);saveProgress();}return result;}
+  return playScene(mission.opening,key);
+}
 function showReveal(reveal){
   if(!reveal)return Promise.resolve();
   const dialog=$('reveal-dialog'),area=$('reveal-media');area.replaceChildren();clearInput();
@@ -131,11 +148,19 @@ async function finish(){
     await director.whenIdle();
     if(sequence){
       // Arrival is already registered and saved. A closed tab resumes this exact sequence.
-      await playScene(result.arrival,`${mission.id}:arrival`);await showReveal(result.reveal);await playScene(result.afterReveal,`${mission.id}:afterReveal`);
+      const shown=await playCartoon(result.cartoon,`${mission.id}:cartoon:arrival`),replaced=replacedBy(result.cartoon,shown);
+      for(const part of ['arrival','afterReveal'])if(replaced.has(part)&&result[part]&&progress)progress=Campaign.markSeen(progress,`${mission.id}:${part}`);
+      if(!replaced.has('arrival'))await playScene(result.arrival,`${mission.id}:arrival`);
+      if(!replaced.has('reveal'))await showReveal(result.reveal);
+      if(!replaced.has('afterReveal'))await playScene(result.afterReveal,`${mission.id}:afterReveal`);
       progress=Campaign.finishSequence(progress,mission.id,result.campaignComplete);saveProgress();
     }
     const next=result.nextMission;$('victory-next').hidden=!campaign||!next;$('victory-next').onclick=()=>advance(next,result.transition);
     if(campaign&&!next&&result.campaignComplete){$('memory-text').textContent+=' Merry Christmas! Free roam and visited-stop fast travel are unlocked.';}
+    // A chapter checkpoint: the story so far is complete and saved; later chapters open in a future update.
+    const checkpoint=campaign&&!next&&!result.campaignComplete?result.checkpoint:null,note=$('victory-checkpoint');note.hidden=!checkpoint;
+    if(checkpoint){note.querySelector('strong').textContent=checkpoint.title||'To be continued';note.querySelector('span').textContent=checkpoint.text||'';}
+    const again=$('victory-cartoon');again.hidden=!result.cartoon;again.onclick=async()=>{$('victory').close();await playCartoon(result.cartoon,null);$('victory').showModal();};
     drive.rescueCharges=3;$('victory').showModal();if(progress?.flags.fastTravelUnlocked)$('fast-travel-btn').hidden=false;save();
   }catch(error){console.error(error);toast('Arrival saved. Reload and Continue to retry the memory reveal.');}finally{completionPending=false;}
 }
@@ -145,7 +170,7 @@ async function advance(nextId,transition){
     $('victory').close();await playScene(transition,`${mission.id}:transition`);
     await loadMission(nextId);
     if(drive.restoredFromSave){manualPaused=false;started=true;clearInput();toast('Welcome back. Hold toward a street to drive.');if(drive.state==='arrived')finish();}
-    else{restart();await playScene(mission.opening,`${mission.id}:opening`);}
+    else{restart();await playOpening(`${mission.id}:opening`);}
   }catch(error){console.error(error);toast('The next stop could not load. Reload to continue.');}finally{missionLoading=false;}
 }
 function clearInput(){keys.clear();stick?.release(true);drive?.stop();}
@@ -258,7 +283,7 @@ async function loadMission(id){
   $('welcome-eyebrow').textContent=campaign?`CHRISTMAS HUNT · STOP ${n} OF ${missionIds().length}`:'DISCOVER & DRIVE · CH-05A · LEGACY REGRESSION';
   const image=$('clue-image');image.replaceChildren();const src=mediaUrl(clue.image?.src||clue.image);
   if(src){const img=new Image();img.alt=clue.image?.alt||'';img.onerror=()=>img.remove();img.onload=()=>image.replaceChildren(img);img.src=src;}
-  $('hint-text').hidden=true;$('hint-btn').hidden=!mission.hint;$('replay-intro').hidden=!(campaign&&mission.opening);
+  $('hint-text').hidden=true;$('hint-btn').hidden=!mission.hint;$('replay-intro').hidden=!(campaign&&(mission.opening||mission.openingCartoon));cartoons?.preload(mission.openingCartoon);
   if(campaign){const p=Campaign.progressSummary(progress,missionIds());$('campaign-progress').hidden=false;$('campaign-progress').textContent=`${p.done} of ${p.total} stops complete`;}
   if(!world){
     world=new MiniatureWorld($('world'),$('street-labels'),graph);world.aerialQuery=scope?`?${scope}&mission=${encodeURIComponent(id)}`:'';world.mediaScope=scope;
@@ -300,11 +325,13 @@ function setupTravel(){
 async function init(){
   try{
     const params=new URLSearchParams(location.search);let campaignMode=params.get('scenario')!=='legacy';
-    if(campaignMode){try{campaign=await fetchJson(`/api/christmas/campaign?campaign=${CAMPAIGN_ID}`);}catch{campaign=null;}}
-    scope=campaign?`campaign=${campaign.id}`:'';
+    // Director Mode may opt in to the stops after the story checkpoint (?scope=all); players never see them.
+    const everything=directorMode&&params.get('scope')==='all';
+    if(campaignMode){try{campaign=await fetchJson(`/api/christmas/campaign?campaign=${CAMPAIGN_ID}${everything?'&scope=all':''}`);}catch{campaign=null;}}
+    scope=campaign?`campaign=${campaign.id}${everything?'&scope=all':''}`:'';
     graph=await fetchJson(url('/api/christmas/roads'));
     records=new PersonalRecords(store,'our_world:christmas:records:roadtrip:v1');legacyRecords=new PersonalRecords(store);
-    dialogue=new DialoguePlayer($('dialogue'),{scope});
+    dialogue=new DialoguePlayer($('dialogue'),{scope});cartoons=new CartoonStage($('cartoon-dialog'),{scope,store});
     let first=null;
     if(campaign){progress=Campaign.load(store,campaign.id,campaign.missions);
       // Director Mode: ?stop=N starts at stop N, with the earlier stops marked complete in the SEPARATE director save only.
@@ -320,9 +347,11 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
     $('discovery-all').onclick=()=>world.discovery.fit(drive.point);$('discovery-car').onclick=()=>world.discovery.near(drive.point);
     $('discovery-in').onclick=()=>world.discovery.zoom(.7);$('discovery-out').onclick=()=>world.discovery.zoom(1/.7);
     $('loading').hidden=true;$('welcome').showModal();$('welcome').addEventListener('cancel',event=>{if(!started)event.preventDefault();});
-    $('start-btn').onclick=()=>{const firstStart=!started&&$('close-settings').hidden;restart();if(campaign&&firstStart)playScene(mission.opening,`${mission.id}:opening`);};
-    $('resume-btn').onclick=()=>{$('welcome').close();manualPaused=false;started=true;clearInput();if(drive.phase==='caught')$('caught-dialog').showModal();else if(drive.state==='arrived')finish();else toast('Welcome back. Hold toward a street to drive.');renderHud();};
-    $('replay-intro').onclick=()=>{$('clue-panel').close();playScene(mission.opening,null);};
+    $('start-btn').onclick=()=>{const firstStart=!started&&$('close-settings').hidden;restart();if(campaign&&firstStart)playOpening(`${mission.id}:opening`);};
+    $('resume-btn').onclick=()=>{$('welcome').close();manualPaused=false;started=true;clearInput();if(drive.phase==='caught')$('caught-dialog').showModal();else if(drive.state==='arrived')finish();
+      else if(campaign&&!(drive.distance>0)&&(mission.opening||mission.openingCartoon)&&!progress?.scenesSeen.includes(`${mission.id}:opening`))playOpening(`${mission.id}:opening`);   // never miss the story's beginning (a drive already under way has seen it)
+      else toast('Welcome back. Hold toward a street to drive.');renderHud();};
+    $('replay-intro').onclick=()=>{$('clue-panel').close();playOpening(null);};
     $('clue-toggle').onclick=()=>{clearInput();$('clue-panel').hidden=false;$('clue-panel').showModal();$('clue-toggle').setAttribute('aria-expanded','true');};
     $('clue-close').onclick=()=>$('clue-panel').close();$('clue-panel').addEventListener('close',()=>{$('clue-panel').hidden=true;$('clue-toggle').setAttribute('aria-expanded','false');clearInput();renderHud();});
     $('hint-btn').onclick=()=>{$('hint-text').hidden=!$('hint-text').hidden;$('hint-text').textContent=mission.hint;if(!$('hint-text').hidden&&drive.hints===0){drive.hints=1;emit('hint_usage');save();}};
@@ -359,7 +388,7 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
       if(saveTimer>2){saveTimer=0;if(started)save();}requestAnimationFrame(frame);}
     requestAnimationFrame(frame);
     if(directorMode)window.christmasDirectorApi={get drive(){return drive;},get mission(){return mission;},get world(){return world;},get campaign(){return campaign;},get progress(){return progress;},
-      get router(){return router;},get started(){return started;},paused,setTimeScale:v=>{timeScale=Math.max(.25,Math.min(32,Number(v)||1));},setManualPaused:v=>{manualPaused=!!v;renderHud();},
+      get router(){return router;},get started(){return started;},get cartoons(){return cartoons;},paused,playCartoon:ref=>playCartoon(ref,null),setTimeScale:v=>{timeScale=Math.max(.25,Math.min(32,Number(v)||1));},setManualPaused:v=>{manualPaused=!!v;renderHud();},
       start:()=>{if(!started)$('start-btn').click();},setStyle:async v=>{$('world-style').value=v;await changeStyle();},clearInput,
       resetAll:()=>{for(const k of Object.keys(localStorage))if(k.startsWith('director:'))localStorage.removeItem(k);}};
     world.render(drive,0);const preferred=storeGet('our_world:christmas:world-style');$('world-style').value=['cartoon','discovery'].includes(preferred)?preferred:'real';changeStyle();

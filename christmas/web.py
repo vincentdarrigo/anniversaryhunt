@@ -22,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-09"
+RELEASE = "CH-13"
 
 
 def build_id():
@@ -308,6 +308,16 @@ def campaign_pack():
         abort(404 if not (private_root()/"campaigns").exists() else 503, "Campaign files are unavailable.")
 
 
+def full_scope():
+    """Director previews may ask for every chapter (``scope=all``); players stop at the story checkpoint."""
+    return request.args.get("scope") == "all" and director_authorized()
+
+
+def visible_missions(pack):
+    from .campaign import visible_ids
+    return visible_ids(pack, full_scope())
+
+
 def active_scope():
     """(mission, graph, directory, pack) for the legacy chapter or one campaign mission."""
     from .campaign import mission_by_id
@@ -316,7 +326,7 @@ def active_scope():
         mission, graph = private_data()
         return mission, graph, directory, None
     mission = mission_by_id(pack, request.args.get("mission", "")) if request.args.get("mission") else None
-    if request.args.get("mission") and mission is None:
+    if request.args.get("mission") and (mission is None or mission["id"] not in visible_missions(pack)):
         abort(404)
     from .chapters import mission_graph
     return mission, mission_graph(pack,mission), directory, pack
@@ -333,11 +343,17 @@ def campaign_index():
     pack, _ = campaign_pack()
     if pack is None:
         abort(404)
-    c = pack["campaign"]
-    return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": [m["id"] for m in pack["missions"]],
+    from .campaign import checkpoint_id
+    c = pack["campaign"]; visible = visible_missions(pack)
+    cp = c.get("storyCheckpoint") or {}
+    checkpoint = {"after": cp["after"], "title": cp.get("title", ""), "text": cp.get("text", "")} if checkpoint_id(pack) and cp.get("after") in visible else None
+    return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": visible, "checkpoint": checkpoint,
+                    "scope": "all" if len(visible) == len(pack["missions"]) else "story",
                     "start": {"name": pack["geography"]["stops"][c["startStop"]]["name"], "node": pack["geography"]["stops"][c["startStop"]]["node"]},
                     "characters": c.get("characters", {}), "complete": bool(c.get("complete", False)),
-                    "unlocks": c.get("unlocks", {}), "localOrigin":pack['graph'].get('origin',[0,0]), "version": 1, "build": build_id()})
+                    "unlocks": c.get("unlocks", {}), "localOrigin":pack['graph'].get('origin',[0,0]), "version": 1, "build": build_id(),
+                    # Director only (CH-13): stop names for the Cruise panel, so it need not load every mission to label its lists.
+                    **({"titles": {m["id"]: m.get("title", "") for m in pack["missions"] if m["id"] in visible}} if director_authorized() else {})})
 
 
 @bp.get("/api/christmas/mission")
@@ -347,7 +363,7 @@ def mission():
     if pack is not None:
         if data is None:
             abort(400, "A mission id is required.")
-        return jsonify({**public_mission(pack, data), "roadsideEvents": projected_events(data.get("roadsideEvents", []), graph)})
+        return jsonify({**public_mission(pack, data, visible_missions(pack)), "roadsideEvents": projected_events(data.get("roadsideEvents", []), graph)})
     return jsonify({"id": data["id"], "title": data["title"], "clue": data["clue"],
                     "start": data["start"], "arrivalNode": data["destination"]["node"],
                     "arrivalPoint": data["destination"].get("worldPoint", graph["nodes"][data["destination"]["node"]]),
@@ -565,7 +581,7 @@ def complete():
     if not isinstance(body, dict) or not (validate_fragments(mission, graph, body.get("journey")) if 'journey' in body else validate_journey(mission, graph, body.get("path"))):
         return jsonify({"error": "Drive along the connected roads to reach the destination."}), 400
     if pack is not None:
-        return jsonify(arrival_payload(pack, mission))
+        return jsonify(arrival_payload(pack, mission, visible_missions(pack)))
     return jsonify({"destinationName": mission["destination"]["name"],
                     "memory": mission["memoryReveal"], "reward": mission["reward"],
                     "nextMission": mission.get("nextMission")})

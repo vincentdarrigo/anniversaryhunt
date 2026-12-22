@@ -88,11 +88,35 @@ def load_campaign(directory):
             "drivingDefaults": content.get("drivingDefaults", campaign.get("drivingDefaults", {})),
             "transmission": content.get("transmission", campaign.get("transmission", {})),
             "roadsideEvents": content.get("roadsideEvents", []),
+            "cartoons": content.get("cartoons") if isinstance(content.get("cartoons"), dict) else {},
             "nextMission": campaign["missions"][index] if index < len(campaign["missions"]) else None,
         }
         missions.append(merged)
         previous = stop
     return {"campaign": campaign, "graph": graph, "missions": missions, "geography": geography}
+
+
+def checkpoint_id(pack):
+    """The story checkpoint (``campaign.storyCheckpoint.after``): players stop there until later chapters are ready."""
+    after = (pack["campaign"].get("storyCheckpoint") or {}).get("after")
+    return after if any(m["id"] == after for m in pack["missions"]) else None
+
+
+def visible_ids(pack, everything=False):
+    """Mission ids a session may reach: up to the story checkpoint, or all of them for an authorised Director preview."""
+    ids = [m["id"] for m in pack["missions"]]
+    after = checkpoint_id(pack)
+    return ids if everything or after is None else ids[:ids.index(after) + 1]
+
+
+def _next(mission, visible):
+    nxt = mission["nextMission"]
+    return nxt if visible is None or nxt in visible else None
+
+
+def _cartoon(mission, key):
+    c = (mission.get("cartoons") or {}).get(key)
+    return {k: c[k] for k in ("src", "title", "replaces") if k in c} if isinstance(c, dict) and isinstance(c.get("src"), str) else None
 
 
 def mission_by_id(pack, mission_id):
@@ -119,7 +143,7 @@ def future_hidden(pack, mission):
     return result
 
 
-def public_mission(pack, mission):
+def public_mission(pack, mission, visible=None):
     """What the browser may know before arrival (no arrival/transition dialogue)."""
     data = {k: mission[k] for k in ("id", "title", "missionNumber", "campaignId", "graphVersion", "start",
                                       "arrivalTolerance", "drivingDefaults", "transmission", "roadsideEvents",
@@ -131,16 +155,21 @@ def public_mission(pack, mission):
     if mission.get('arrivalAccessEnabled'):data['arrivalAccess']=access_zone(mission,graph)
     data.update(clueContent=mission["clueContent"], hintContent=mission["hintContent"],
                 arrivalNode=mission["destination"]["node"], arrivalPoint=graph["nodes"][mission["destination"]["node"]],
-                opening=resolve_scene(mission, "opening"), nextMission=mission["nextMission"])
+                opening=resolve_scene(mission, "opening"), openingCartoon=_cartoon(mission, "opening"), nextMission=_next(mission, visible))
     return data
 
 
-def arrival_payload(pack, mission):
+def arrival_payload(pack, mission, visible=None):
     """Revealed only after the server validated a connected road journey."""
     campaign = pack["campaign"]
     final = mission["nextMission"] is None
+    nxt = _next(mission, visible)
+    checkpoint = None
+    if not final and nxt is None:          # the story checkpoint: later chapters exist but are not open to this session yet
+        cp = campaign.get("storyCheckpoint") or {}
+        checkpoint = {"after": mission["id"], "title": cp.get("title", "To be continued…"), "text": cp.get("text", "")}
     return {"destinationName": mission["destination"]["name"], "memory": mission["memoryReveal"],
-            "reward": mission["reward"], "nextMission": mission["nextMission"],
+            "reward": mission["reward"], "nextMission": nxt, "checkpoint": checkpoint, "cartoon": _cartoon(mission, "arrival"),
             "arrival": resolve_scene(mission, "arrival"), "reveal": mission.get("reveal"),
             "afterReveal": resolve_scene(mission, "afterReveal"),
             "transition": resolve_scene(mission, "transition"),

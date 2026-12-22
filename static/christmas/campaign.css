@@ -36,3 +36,21 @@ dialog.reveal{max-width:min(94vw,560px)}#reveal-media img,#reveal-media video{ma
 .dlg-bg .dlg-chip{position:absolute;left:10px;top:10px;font:700 11px system-ui,sans-serif;letter-spacing:.08em;padding:5px 9px;border-radius:999px;background:#000a;color:#fff}
 .dlg-bg .dlg-credit{position:absolute;right:10px;bottom:6px;font:11px system-ui,sans-serif;color:#fffd;text-shadow:0 1px 3px #000}
 .dlg-bg[data-state=image]::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,#000b 0%,#0005 38%,transparent 62%);pointer-events:none}
+/* CH-13: stop cartoons (drawn live) fill the screen; the controls sit in a bar along the bottom. */
+dialog.cartoon-dialog{position:fixed;inset:0;width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;text-align:left;background:#0d1d1c;color:#fff;overflow:hidden;display:none;z-index:60}
+dialog.cartoon-dialog[open]{display:flex;flex-direction:column}
+dialog.cartoon-dialog::backdrop{background:#0d1d1c}
+.cartoon-dialog .cartoon-stage{position:relative;flex:1;min-height:0;margin:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));border:3px solid #f7efd2;border-radius:14px}
+.cartoon-dialog .cartoon-status{position:absolute;left:0;right:0;top:42%;margin:0;text-align:center;font:700 16px system-ui,sans-serif;color:#fff3cf}
+.cartoon-dialog .cartoon-status[hidden]{display:none}
+.cartoon-bar{display:flex;align-items:center;gap:8px;padding:8px max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));font:14px system-ui,sans-serif}
+.cartoon-bar button{min-height:44px;min-width:48px;border-radius:10px}
+.cartoon-bar .cartoon-play,.cartoon-bar .cartoon-sound{background:#f7efd2;color:#3a2b2b;border:0;font-size:18px}
+.cartoon-bar .text-btn{color:#f7efd2}
+.cartoon-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ffe9a8;font-weight:700;text-align:center}
+.cartoon-bar .cartoon-done{width:auto;margin:0;padding:0 18px}
+.cartoon-dialog[data-state=ended] .cartoon-skip{visibility:hidden}
+@media(max-width:520px){.cartoon-bar{gap:4px}.cartoon-bar .cartoon-replay{display:none}.cartoon-title{font-size:12px}}
+.checkpoint-note{margin:10px 0;padding:10px 12px;border:2px dashed #c98c6b;border-radius:12px;background:#fff6e3;color:#5a3d1b;text-align:left}
+.checkpoint-note strong{display:block;font-size:15px;margin-bottom:2px}
+.checkpoint-note[hidden]{display:none}
