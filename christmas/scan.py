@@ -5,18 +5,42 @@ distance. The stretch is capped at 45% of what is left, and always starts at the
 """
 import heapq
 import math
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
 
 MIN_SEGMENT, MAX_SEGMENT, FRACTION, REMAINING_CAP = 250.0, 5000.0, 0.12, 0.45
-_fields = {}
+# Distance fields are kept for the chapter being driven only: its realistic and arcade road maps (MAX_GRAPHS) and a few
+# destinations (MAX_FIELDS), least recently used first out. Each entry must hold its graph (a field is only reused for
+# the very same map object), so keeping fields for earlier chapters would also keep their whole road maps alive:
+# 8-58 MB each, about 300 MB for 12 chapters on the 512 MB free plan. A revisited chapter is rebuilt as a new object by
+# chapters.mission_graph anyway, so an older chapter's fields could never be reused.
+MAX_FIELDS, MAX_GRAPHS = 4, 2
+_fields = OrderedDict()          # (id(graph), destination node) -> (graph, field)
+_fields_lock = threading.Lock()
+
+
+def _chapter_of(graph):
+    return graph.get("graphKey", "local")
+
+
+def _remember(key, graph, field):
+    chapter = _chapter_of(graph)
+    for k in [k for k, (g, _) in _fields.items() if _chapter_of(g) != chapter]:     # another chapter: let its maps go
+        del _fields[k]
+    _fields[key] = (graph, field)
+    _fields.move_to_end(key)
+    while len(_fields) > MAX_FIELDS or len({id(g) for g, _ in _fields.values()}) > MAX_GRAPHS:
+        _fields.popitem(last=False)
 
 
 def distance_field(graph, destination_node):
-    """Shortest drivable metres from every node to `destination_node` (reverse Dijkstra). Cached per graph object."""
+    """Shortest drivable metres from every node to `destination_node` (reverse Dijkstra), cached as described above."""
     key = (id(graph), destination_node)
-    cached = _fields.get(key)
-    if cached and cached[0] is graph:
-        return cached[1]
+    with _fields_lock:
+        cached = _fields.get(key)
+        if cached and cached[0] is graph:
+            _fields.move_to_end(key)
+            return cached[1]
     incoming = defaultdict(list)
     for edge in graph["edges"]:
         incoming[edge["to"]].append(edge)
@@ -30,9 +54,8 @@ def distance_field(graph, destination_node):
             if nxt < best.get(edge["from"], math.inf):
                 best[edge["from"]] = nxt
                 heapq.heappush(queue, (nxt, edge["from"]))
-    if len(_fields) >= 12:
-        _fields.clear()
-    _fields[key] = (graph, best)
+    with _fields_lock:
+        _remember(key, graph, best)
     return best
 
 
