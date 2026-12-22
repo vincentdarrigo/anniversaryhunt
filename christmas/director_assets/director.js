@@ -16,7 +16,7 @@ const fmt=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
   panel.id='director-panel';panel.style.cssText='position:fixed;top:8px;left:8px;z-index:99999;width:min(330px,92vw);max-height:80vh;overflow:auto;background:#101820f2;color:#e8eef2;font:12px/1.4 system-ui,sans-serif;border:1px solid #4a6a7a;border-radius:10px;padding:8px 10px;box-shadow:0 6px 24px #0008';
   panel.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><b>🎬 Director Mode <span style="color:#f0b84a">(test harness · separate progress)</span></b><button id="d-min" style="min-width:32px">–</button></div>
   <div id="d-body"><label>Run <select id="d-scope"></select></label>
-  <label>Speed <select id="d-speed"><option>0.5</option><option>1</option><option>2</option><option selected>4</option><option>8</option></select>×</label>
+  <label>Speed <select id="d-speed"><option>0.5</option><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option></select>×</label>
   <label><input id="d-auto" type="checkbox" checked> Auto-advance dialogue</label>
   <label><input id="d-skip" type="checkbox"> Skip cinematics</label>
   <label><input id="d-cartoon" type="checkbox"> Cartoon world (fastest)</label>
@@ -79,7 +79,7 @@ const fmt=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
       let best=null;
       for(const e of g.edges)if(e.to===target){const p=router.plan(start,{edge:e,along:e.length},Infinity);if(p&&(!best||p.length<best.length))best=p;}
       if(!best){log('failure',{mission:mission.id,message:'no road route to the destination'});stop('failure');return;}
-      best.stopAlong=Infinity;
+      best.stopAlong=Infinity;drive.setGear(5);
       if(!drive.startAssist(best)){log('failure',{mission:mission.id,message:'assist could not start'});stop('failure');return;}
       log('drive-begin',{mission:mission.id,message:`${Math.round(best.length)} m planned`});state.lastProgress={t:now,d:drive.distance};
     }

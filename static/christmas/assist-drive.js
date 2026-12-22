@@ -58,6 +58,10 @@ export class AssistDrive extends RoadTripDrive {
       else if(!this.reversePending){this.power=1;this.cruise=true;this.braking=false;this.steer=null;}
     }
     super.step(dt);
+    const zone=this.mission.arrivalAccess;
+    if(zone&&this.edge&&this.distance>1&&this.state!=='arrived'&&zone.edges.includes(this.edge.id.replace(/~rv$/,''))&&Math.hypot(this.point[0]-zone.center[0],this.point[1]-zone.center[1])<=zone.radius){
+      this.state='arrived';this.speed=0;this.cruise=false;this.assist=null;this.notify('arrival');
+    }
     if(this.assist){
       const last=this.edge&&this.edge.id===this.assist.edges[this.assist.edges.length-1];
       if(this.state==='arrived')this.assist=null;

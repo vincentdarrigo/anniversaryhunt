@@ -35,7 +35,7 @@ export function registerArrival(progress,mission,run,arrival,now=new Date().toIS
   if(progress.completed[mission.id])return {progress,first:false};
   const next={...progress,completed:{...progress.completed,[mission.id]:{at:now,time:run.time,distance:run.distance,lives:run.lives,
     hints:run.hints,hintsUsed:run.hints>0,maxGearUsed:run.maxGearUsed??null,destination:arrival.stop,node:arrival.node}},
-    visited:[...progress.visited,{mission:mission.id,stop:arrival.stop,name:arrival.name||null,node:arrival.node,point:[...arrival.point],at:now}],
+    visited:[...progress.visited,{mission:mission.id,stop:arrival.stop,name:arrival.name||null,node:arrival.node,point:[...arrival.point],at:now,...(arrival.origin?{origin:arrival.origin,graphKey:arrival.graphKey}:{} )}],
     position:{mission:mission.id,node:arrival.node,point:[...arrival.point],stop:arrival.stop},pending:mission.id,updatedAt:now};
   return {progress:next,first:true};
 }

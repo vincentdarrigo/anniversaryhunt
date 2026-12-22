@@ -99,7 +99,10 @@ export class ArcadeDrive extends RoadDrive {
       this.detour=new DetourMonitor(this.remaining(),this.settings,event=>this.onDetour(event));this.cruise=false;return true;}
     if(saved?.version!==2||saved.missionId!==this.mission.id||saved.graphVersion!==this.mission.graphVersion||!Array.isArray(saved.fragments)||saved.fragments.length>20000)return false;
     let previous=null,end=0,total=0;
-    for(const f of saved.fragments){const e=this.edges.get(f.edgeId);
+    let rescues=0;
+    for(const f of saved.fragments){
+      if(f.type==='rescue'){const proof=this.rescueProof?.(f,previous,end);if(!proof||++rescues>3)return false;previous=proof.edge;end=proof.end;total+=proof.length;continue;}
+      const e=this.edges.get(f.edgeId);
       if(!e||!Number.isFinite(f.start)||!Number.isFinite(f.end)||f.start<0||f.end>e.length+.01||f.end<f.start)return false;
       if(!previous){if(e.from!==this.mission.start.node||f.start>.01)return false;}
       else {const same=e.id===previous.id&&Math.abs(f.start-end)<.02;
@@ -115,7 +118,7 @@ export class ArcadeDrive extends RoadDrive {
         !(this.field.reverse.get(previous.id)?.id===active.id&&Math.abs(saved.along+end-active.length)<.05))return false;
       if(!previous&&(active.from!==this.mission.start.node||saved.along>.01))return false;}
     if(!active&&previous&&end<previous.length-.02)return false;
-    this.configure(saved.settings);this.fragments=saved.fragments.map(f=>({...f}));this.path=this.fragments.filter(f=>f.end>=this.edges.get(f.edgeId).length-.02).map(f=>f.edgeId);
+    this.configure(saved.settings);this.fragments=saved.fragments.map(f=>({...f}));this.path=this.fragments.filter(f=>f.type!=='rescue'&&f.end>=this.edges.get(f.edgeId).length-.02).map(f=>f.edgeId);
     this.edge=active;this.along=active?saved.along:0;this.fragmentStart=this.along;this.previous=previous;this.node=active?active.from:previous?.to||this.mission.start.node;
     const pose=active?pointAt(active,this.along):previous?pointAt(previous,end):null;
     this.point=pose?pose.point:[...this.graph.nodes[this.node]];if(pose)this.heading=pose.heading;

@@ -60,3 +60,15 @@ body[data-world=discovery] footer{pointer-events:none}body[data-world=discovery]
   #discovery-panel{left:auto;right:12px;transform:none;bottom:28px;width:190px;padding:8px 10px}.dock-cap{display:none}.dock-row{display:grid;grid-template-columns:1fr 1fr;gap:5px}.dock-row button{padding:0 6px;min-height:40px;font-size:11px}
   #place-panel{left:12px;right:auto;bottom:12px;width:min(310px,44vw);max-height:calc(100vh - 90px)}#scan-dock{top:146px;bottom:auto;right:14px;flex-direction:row-reverse;gap:8px;align-items:center}
   #scan-fab{display:flex;align-items:center;width:auto;gap:8px;padding:6px 11px;border-radius:16px}#scan-fab svg{width:26px;height:26px}.scan-word{display:none}#scan-fab .pips{margin-top:0}}
+
+/* Driving remains available in the infrared world. */
+body[data-world=discovery] #controls,body[data-world=discovery] #gearbox,body[data-world=discovery] #dashboard,body[data-world=discovery] #assist-chip:not([hidden]),body[data-world=discovery] #metrics{display:flex!important}
+body[data-world=discovery] #gearbox{display:block!important}
+
+#rescue-btn{position:absolute;left:170px;bottom:100px;z-index:6;border:1px solid #6ed5d0;border-radius:12px;padding:10px;min-height:44px;background:#edf9f2;color:#285c4b;font:700 11px system-ui} @media(orientation:landscape) and (max-height:600px){#rescue-btn{left:145px;bottom:35px}}
+
+.nearby-places .landmark{opacity:.8;transform-origin:center}.nearby-places .landmark .label{font-size:10px;background:#102529bb;color:#e9fff8}
+
+body[data-world=discovery] #assist-chip[hidden]{display:none!important}
+@media(max-width:700px){#rescue-btn{left:140px;bottom:60px}#discovery-panel{left:12px;right:auto;top:230px;bottom:auto;transform:none;width:200px;max-width:200px;padding:8px}.dock-row{display:grid;grid-template-columns:1fr 1fr;gap:4px}.dock-row button{min-height:38px;font-size:10px;padding:0 5px}}
+@media(orientation:landscape) and (max-height:600px){#rescue-btn{left:360px;bottom:35px}#discovery-panel{left:150px;right:auto;top:143px;bottom:auto;transform:none;width:190px}}

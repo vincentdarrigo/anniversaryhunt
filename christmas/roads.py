@@ -239,7 +239,7 @@ def _split_edges(ways, coords, protected):
     return edges
 
 
-def build_network(osm_path, origin, stops, service_radius=320, building_radius=900, max_snap=140):
+def build_network(osm_path, origin, stops, service_radius=320, building_radius=900, max_snap=140, retain_public_services=False):
     """Build one directed graph for every stop.
 
     `origin` is [lat, lon]; `stops` maps a label to {"lat","lng"}. Only the largest
@@ -266,7 +266,7 @@ def build_network(osm_path, origin, stops, service_radius=320, building_radius=9
         ids = [n.attrib["ref"] for n in way.findall("nd") if n.attrib["ref"] in coords]
         if len(ids) < 2:
             continue
-        if t["highway"] == "service" and not any(distance(coords[i], p) <= service_radius
+        if t["highway"] == "service" and not retain_public_services and not any(distance(coords[i], p) <= service_radius
                                                    for i in ids[::2] for p in points.values()):
             continue
         ways.append({"id": way.attrib["id"], "ids": ids, "tags": t})

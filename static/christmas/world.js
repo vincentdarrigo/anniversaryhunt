@@ -24,9 +24,10 @@ export class MiniatureWorld {
     const ground=new THREE.Mesh(new THREE.PlaneGeometry(24000,24000),this.mat('#b8ce9f'));
     ground.rotation.x=-Math.PI/2;ground.position.y=-.15;this.scene.add(ground);this.ground=ground;
     this.buildRoads();this.buildTown();this.car=this.makeCar();this.car.scale.setScalar(1.8);this.scene.add(this.car);
-    this.makeLabels();new ResizeObserver(()=>this.resize()).observe(element);this.resize();
+    this.makeLabels();this.resizeObserver=new ResizeObserver(()=>this.resize());this.resizeObserver.observe(element);this.resize();
   }
   mat(color) {return new THREE.MeshStandardMaterial({color,roughness:1,metalness:0});}
+  dispose(){this.discovery?.inputAbort?.abort();this.style='disposed';this.disposed=true;this.styleRequest=(this.styleRequest||0)+1;this.resizeObserver.disconnect();this.aerialQueue.splice(0).forEach(j=>j.cancel?.());for(const item of this.aerialTiles.values())item.abort?.();this.scene.traverse(o=>{o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material]){m?.map?.dispose();m?.dispose();}});this.renderer.dispose();this.renderer.domElement.remove();this.labels.replaceChildren();}
   box(w,h,d,color,x=0,y=0,z=0) {
     const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),this.mat(color));
     mesh.position.set(x,y,z);return mesh;
@@ -45,7 +46,7 @@ export class MiniatureWorld {
       for(let i=1;i<edge.points.length;i++) {
         const a=edge.points[i-1],b=edge.points[i];ribbon(curb,a,b,width+3,.01);ribbon(surface,a,b,width,.04);
         const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
-        if(len>5 && edge.kind!=='service') for(let p=2;p<len-2;p+=10) {
+        if(len>5 && edge.kind!=='service'&&(!this.graph.graphKey||this.graph.graphKey==='local')) for(let p=2;p<len-2;p+=10) {
           const q=Math.min(p+4,len-2),point=t=>[a[0]+(b[0]-a[0])*t/len,a[1]+(b[1]-a[1])*t/len];
           ribbon(line,point(p),point(q),.28,.07);
         }
@@ -74,11 +75,12 @@ export class MiniatureWorld {
       dummy.position.y=height+2;dummy.rotation.y=Math.PI/4;dummy.scale.set(b.width*.8,4,b.depth*.8);dummy.updateMatrix();roofs.setMatrixAt(i,dummy.matrix);
     });this.townGroup.add(walls,roofs);
     const trees=[];
+    const chapter=this.graph.graphKey&&this.graph.graphKey!=='local';
     for(let i=0;i<this.roadCenters.length;i++) {
       const {edge}=this.roadCenters[i];
       for(let j=1;j<edge.points.length;j++) {
         const a=edge.points[j-1],b=edge.points[j],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
-        for(let d=20;d<len-10;d+=45) {
+        for(let d=20;d<len-10;d+=chapter?450:45) {
           const ox=-(b[1]-a[1])/len*19,oz=(b[0]-a[0])/len*19;
           trees.push([a[0]+(b[0]-a[0])*d/len+ox,a[1]+(b[1]-a[1])*d/len+oz]);
         }
@@ -140,15 +142,17 @@ export class MiniatureWorld {
     const braking=(this.previousSpeed??drive.speed)-drive.speed;
     this.car.rotation.x+=(Math.max(-.035,Math.min(.035,braking*.018))-this.car.rotation.x)*Math.min(1,dt*10);this.previousSpeed=drive.speed;
     const exploring=this.style==='discovery'&&this.discovery;
-    const center=exploring?this.discovery.center:drive.point,want=exploring?this.discovery.half:this.normalHalf;
+    const browsing=exploring&&!this.discovery.following;const center=browsing?this.discovery.center:drive.point,want=browsing?this.discovery.half:this.normalHalf;
     // Zoom eases between worlds (and while pinching) instead of jumping, so the camera stays continuous.
     if(this.curHalf==null||this.first)this.curHalf=want;else this.curHalf+=(want-this.curHalf)*Math.min(1,dt*7);
     if(Math.abs(this.curHalf-want)<.02*want)this.curHalf=want;
-    const half=this.curHalf;this.car.visible=!exploring;
+    const half=this.curHalf;this.car.visible=!exploring||this.discovery.following;
     if(half!==this.viewHalf){this.viewHalf=half;this.camera.left=-half*this.width/this.height;this.camera.right=half*this.width/this.height;this.camera.top=half;this.camera.bottom=-half;this.camera.far=Math.max(1600,half*10);this.camera.updateProjectionMatrix();}
     this.target.set(center[0],0,center[1]);
     if(this.first){this.follow.copy(this.target);this.first=false;}
     this.follow.lerp(this.target,Math.min(1,dt*5));
+    if(exploring&&this.discovery.following){this.discovery.center=[this.follow.x,this.follow.z];this.discovery.half=this.curHalf;}
+    this.ground.position.x=this.follow.x;this.ground.position.z=this.follow.z;
     // Fixed north-up, gently tilted overhead view; the car alone turns.
     const mobile=innerWidth<700;this.camera.position.copy(this.follow).add(new THREE.Vector3(0,300,140).multiplyScalar(Math.max(1,half/180)));
     this.camera.lookAt(this.follow);this.camera.updateMatrixWorld();
@@ -158,7 +162,7 @@ export class MiniatureWorld {
       this.northArrow.style.transform=`rotate(${Math.atan2(north.x-center.x,north.y-center.y)}rad)`;
     }
     this.animateTarget();this.trail?.update(half,dt);this.renderer.render(this.scene,this.camera);
-    if(['real','hybrid'].includes(this.style)){this.aerialFocus=[drive.point[0]+Math.sin(drive.heading)*drive.speed*5,drive.point[1]-Math.cos(drive.heading)*drive.speed*5];this.ensureAerial(drive.point);}
+    if(['real','hybrid'].includes(this.style)){this.aerialFocus=[drive.point[0]+Math.sin(drive.heading)*Math.min(768,drive.speed*3),drive.point[1]-Math.cos(drive.heading)*Math.min(768,drive.speed*3)];this.ensureAerial(drive.point);}
     const near=this.labelItems.filter(i=>Math.hypot(i.point[0]-drive.point[0],i.point[1]-drive.point[1])<380)
       .sort((a,b)=>Math.hypot(a.point[0]-drive.point[0],a.point[1]-drive.point[1])-Math.hypot(b.point[0]-drive.point[0],b.point[1]-drive.point[1]));
     const visible=new Set(near.slice(0,mobile?7:16));const occupied=[];
@@ -211,40 +215,68 @@ export class MiniatureWorld {
   async loadAerial(x,z){
     const key=`${x}:${z}`;if(this.aerialTiles.has(key))return this.aerialTiles.get(key).promise;
     const item={mesh:null};this.aerialTiles.set(key,item);
-    item.promise=new Promise((resolve,reject)=>{this.aerialQueue.push({x,z,start:()=>{
-      const done=()=>{this.aerialActive--;this.pumpAerial();};
-      let settled=false;const timer=setTimeout(()=>{settled=true;done();reject(new Error('Aerial timeout'));},24000);
-      new THREE.TextureLoader().load(`/api/christmas/aerial/${x}/${z}.jpg${this.aerialQuery||''}`,texture=>{
-        if(settled){texture.dispose();return;}settled=true;clearTimeout(timer);texture.colorSpace=THREE.SRGBColorSpace;
+    item.promise=new Promise((resolve,reject)=>{this.aerialQueue.push({x,z,cancel:()=>{if(this.aerialTiles.get(key)===item)this.aerialTiles.delete(key);reject(new Error('Obsolete queued tile'));},start:()=>{
+      item.started=true;const done=()=>{item.started=false;this.aerialActive--;this.pumpAerial();};
+      let settled=false;const timer=setTimeout(()=>item.abort?.(),45000);
+      const image=new THREE.ImageLoader().load(`/api/christmas/aerial/${x}/${z}.jpg${this.aerialQuery||''}`,loaded=>{
+        if(settled||this.disposed)return;settled=true;clearTimeout(timer);const texture=new THREE.Texture(loaded);texture.needsUpdate=true;texture.colorSpace=THREE.SRGBColorSpace;
         const mesh=new THREE.Mesh(new THREE.PlaneGeometry(512,512),new THREE.MeshBasicMaterial({map:texture}));
         mesh.rotation.x=-Math.PI/2;mesh.position.set(x*512,-.03,z*512);this.aerialGroup.add(mesh);item.mesh=mesh;done();resolve(true);
       },undefined,()=>{if(settled)return;settled=true;clearTimeout(timer);done();reject(new Error('Aerial unavailable'));});
-    }});this.pumpAerial();}).catch(error=>{this.aerialTiles.delete(key);throw error;});return item.promise;
+      item.abort=()=>{if(settled)return;settled=true;clearTimeout(timer);image.removeAttribute('src');done();reject(new Error('Aerial request cancelled or timed out'));};
+    }});this.pumpAerial();}).catch(error=>{if(this.aerialTiles.get(key)===item)this.aerialTiles.delete(key);throw error;});return item.promise;
   }
-  pumpAerial(){const focus=this.aerialFocus||[this.target.x,this.target.z];this.aerialQueue.sort((a,b)=>Math.hypot(a.x*512-focus[0],a.z*512-focus[1])-Math.hypot(b.x*512-focus[0],b.z*512-focus[1]));while(this.aerialActive<2&&this.aerialQueue.length){this.aerialActive++;this.aerialQueue.shift().start();}}
+  pumpAerial(){
+    if(this.disposed)return;const focus=[this.car?.position.x??this.target.x,this.car?.position.z??this.target.z],cx=Math.round(focus[0]/512),cz=Math.round(focus[1]/512);
+    this.aerialQueue.sort((a,b)=>Math.hypot(a.x*512-focus[0],a.z*512-focus[1])-Math.hypot(b.x*512-focus[0],b.z*512-focus[1]));
+    while(this.aerialActive<2&&this.aerialQueue.length){
+      // The photograph under the car gets a slot before speculative neighbors.
+      const current=this.aerialTiles.get(`${cx}:${cz}`);let index=0;
+      if(!current?.mesh){index=this.aerialQueue.findIndex(j=>j.x===cx&&j.z===cz);if(index<0)return;}
+      this.aerialActive++;this.aerialQueue.splice(index,1)[0].start();
+    }
+  }
   ensureAerial(point){
     const x=Math.round(point[0]/512),z=Math.round(point[1]/512),key=`${x}:${z}`;
-    if(this.aerialCenter===key)return;this.aerialCenter=key;
-    this.loadAerial(x,z).catch(()=>{if(this.style!=='cartoon'&&this.aerialCenter===key){this.applyStyle('cartoon');window.dispatchEvent(new Event('ch-aerial-fallback'));}});
-    for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)this.loadAerial(x+dx,z+dz).catch(()=>{});
+    // Revisit holes while stationary as well as after crossing a cell boundary.
+    // Keep an aligned road map beneath imagery, so a slow tile is never blank terrain.
+    this.roadGroup.visible=true;
+    if(performance.now()<(this.nextAerialCheck||0))return;this.nextAerialCheck=performance.now()+1000;this.aerialCenter=key;
+    const ready=!!this.aerialTiles.get(key)?.mesh;if(ready!==this.imageryReady){this.imageryReady=ready;window.dispatchEvent(new CustomEvent('ch-aerial-state',{detail:{ready}}));}
+    const pending=[];for(const job of this.aerialQueue){if(Math.abs(job.x-x)>3||Math.abs(job.z-z)>3)job.cancel();else pending.push(job);}this.aerialQueue=pending;
+    for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);if(item.started&&(Math.abs(tx-x)>2||Math.abs(tz-z)>2))item.abort?.();}
+    const current=this.aerialTiles.get(key);
+    if(!current?.mesh&&!current?.started&&this.aerialActive>=2){const obsolete=[...this.aerialTiles].filter(([id,t])=>t.started&&id!==key).sort(([a],[b])=>{const [ax,az]=a.split(':').map(Number),[bx,bz]=b.split(':').map(Number);return Math.hypot(bx-x,bz-z)-Math.hypot(ax-x,az-z);});obsolete[0]?.[1].abort?.();}
+    this.aerialRetry??=new Map();
+    const request=(tx,tz)=>{const id=`${tx}:${tz}`,retry=this.aerialRetry.get(id);if(retry&&retry.at>performance.now())return;
+      this.loadAerial(tx,tz).then(()=>this.aerialRetry.delete(id)).catch(()=>{const tries=(retry?.tries||0)+1;this.aerialRetry.set(id,{tries,at:performance.now()+(tries%3===0?(id===key?15000:60000):Math.min(15000,2000*tries))});});};
+    request(x,z);
+    for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)request(x+dx,z+dz);
+    // Prefetch in the actual direction of motion, not toward the hidden destination.
+    const [fx,fz]=this.aerialFocus||point;request(Math.round(fx/512),Math.round(fz/512));
     for(const [id,item] of this.aerialTiles){const [tx,tz]=id.split(':').map(Number);
-      if(item.mesh&&(Math.abs(tx-x)>2||Math.abs(tz-z)>2)){item.mesh.material.map.dispose();item.mesh.material.dispose();item.mesh.geometry.dispose();this.aerialGroup.remove(item.mesh);this.aerialTiles.delete(id);}}
+      // Do not discard old coverage until the current neighborhood has loaded.
+      if(item.mesh&&[...this.aerialTiles.values()].filter(t=>t.mesh).length>16&&(Math.abs(tx-x)>1||Math.abs(tz-z)>1)){item.mesh.material.map.dispose();item.mesh.material.dispose();item.mesh.geometry.dispose();this.aerialGroup.remove(item.mesh);this.aerialTiles.delete(id);}}
+    for(const id of this.aerialRetry.keys()){const [tx,tz]=id.split(':').map(Number);if(Math.abs(tx-x)>4||Math.abs(tz-z)>4)this.aerialRetry.delete(id);}
   }
   async setStyle(style){
     const request=this.styleRequest=(this.styleRequest||0)+1;
     if(['real','hybrid'].includes(style)){
+      this.applyStyle(style); // The aligned road view is usable while photographs arrive.
       // Load the tile under the car, not the Discovery camera (which may be kilometres away in a regional map).
       try{const at=this.car?.position||this.target;await this.loadAerial(Math.round(at.x/512),Math.round(at.z/512));}
-      catch{if(request!==this.styleRequest)return null;this.applyStyle('cartoon');return false;}
+      catch{if(request!==this.styleRequest)return null;this.applyStyle(style);return false;}
     }
     if(request!==this.styleRequest)return null;
     this.applyStyle(style);return true;
   }
-  applyStyle(style){this.style=style;this.roadGroup.visible=style==='cartoon';this.townGroup.visible=style==='cartoon';this.aerialGroup.visible=['real','hybrid'].includes(style);this.aerialCenter=null;this.viewHalf=null;
+  applyStyle(style){this.style=style;this.roadGroup.visible=style!=='discovery';this.townGroup.visible=style==='cartoon';this.aerialGroup.visible=['real','hybrid'].includes(style);this.aerialCenter=null;this.viewHalf=null;
+    // Aerial planes sit below the logical streets but above the fallback road mesh.
+    this.roadGroup.position.y=['real','hybrid'].includes(style)?-.12:0;
     if(this.discovery)this.discovery.group.visible=style==='discovery';
     const night=style==='discovery',sky=night?'#030817':'#c4d9b5';this.scene.background.set(sky);this.renderer.setClearColor(sky);this.ground.visible=!night;
     const credit=document.getElementById('map-credit');if(credit){const link=(name,href)=>Object.assign(document.createElement('a'),{textContent:name,href,target:'_blank',rel:'noreferrer'});
-      credit.replaceChildren(...(['real','hybrid'].includes(style)?['Imagery ',link('USGS / USDA NAIP','https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip'),' · ']:[]),'Map data © ',link('OpenStreetMap','https://www.openstreetmap.org/copyright'),' · ODbL');}}
+      credit.replaceChildren(...(['real','hybrid'].includes(style)?['Imagery ',link('USGS / USDA','https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip'),' Â· ']:[]),'Map data Â© ',link('OpenStreetMap','https://www.openstreetmap.org/copyright'),' Â· ODbL');}}
   showRoadside(event){
     const marker=this.box(7,10,1,'#ffe0ac',this.car.position.x+16,5,this.car.position.z);this.scene.add(marker);setTimeout(()=>{this.scene.remove(marker);marker.geometry.dispose();marker.material.dispose();},(event.duration||5)*1000);
   }

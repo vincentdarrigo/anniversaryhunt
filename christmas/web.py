@@ -22,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-08"
+RELEASE = "CH-09"
 
 
 def build_id():
@@ -318,7 +318,8 @@ def active_scope():
     mission = mission_by_id(pack, request.args.get("mission", "")) if request.args.get("mission") else None
     if request.args.get("mission") and mission is None:
         abort(404)
-    return mission, pack["graph"], directory, pack
+    from .chapters import mission_graph
+    return mission, mission_graph(pack,mission), directory, pack
 
 
 @bp.get("/christmas")
@@ -336,7 +337,7 @@ def campaign_index():
     return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": [m["id"] for m in pack["missions"]],
                     "start": {"name": pack["geography"]["stops"][c["startStop"]]["name"], "node": pack["geography"]["stops"][c["startStop"]]["node"]},
                     "characters": c.get("characters", {}), "complete": bool(c.get("complete", False)),
-                    "unlocks": c.get("unlocks", {}), "version": 1, "build": build_id()})
+                    "unlocks": c.get("unlocks", {}), "localOrigin":pack['graph'].get('origin',[0,0]), "version": 1, "build": build_id()})
 
 
 @bp.get("/api/christmas/mission")
@@ -402,7 +403,10 @@ def aerial_tile(x, z):
     _, graph, directory, _ = active_scope()
     try:
         path = cached_tile(directory, graph, x, z)
-        return send_file(path, mimetype='image/jpeg')
+        response=send_file(path, mimetype='image/jpeg')
+        source=path.with_suffix('.source')
+        response.headers['X-Imagery-Source']=source.read_text(encoding='ascii') if source.exists() else 'USGS NAIP Plus'
+        return response
     except Exception:
         return jsonify({"error": "Aerial imagery unavailable; Cartoon World remains available."}), 503
 
@@ -410,11 +414,12 @@ def aerial_tile(x, z):
 @bp.get("/api/christmas/water")
 def water():
     """Public OpenStreetMap water (rivers, lakes) projected into the road graph's metres. Empty when not provisioned."""
-    _, _, directory, _ = active_scope()
+    _, graph, directory, _ = active_scope()
+    if 'water' in graph:return jsonify(graph['water'])
     try:
         return jsonify(json.loads((directory / "water.json").read_text(encoding="utf-8")))
     except (FileNotFoundError, json.JSONDecodeError):
-        return jsonify({"schemaVersion": 1, "lines": [], "areas": []})
+        return jsonify({"schemaVersion": 1, "lines": [], "areas": [],"available":False})
 
 
 @bp.post("/api/christmas/scan")
@@ -440,7 +445,11 @@ def navigation_scan():
 def roads():
     _, graph, _, _ = active_scope()
     # No home address, input geocode, destination name or coordinates in labels.
-    return jsonify({k: graph[k] for k in ("schemaVersion", "nodes", "edges", "restrictions", "buildings", "source", "license", "attributionUrl")})
+    response=jsonify({**{k: graph[k] for k in ("schemaVersion", "nodes", "edges", "restrictions", "buildings", "source", "license", "attributionUrl")},'graphKey':graph.get('graphKey','local'),'origin':graph.get('origin',[0,0])})
+    if 'gzip' in request.headers.get('Accept-Encoding',''):
+        import gzip
+        response.set_data(gzip.compress(response.get_data(),compresslevel=4));response.headers['Content-Encoding']='gzip';response.headers['Vary']='Accept-Encoding'
+    return response
 
 
 REVERSE_SUFFIX = "~rv"
@@ -463,7 +472,7 @@ def arcade_graph(graph):
                       "oneway": False, "synthetic": True, "original": e["id"]})
     result = {**graph, "edges": graph["edges"] + added, "arcade": True,
               "restrictions": [r for r in graph["restrictions"] if r.get("type") != "no_u_turn"]}
-    if len(_arcade_cache) >= 4:
+    if len(_arcade_cache) >= 1:
         _arcade_cache.clear()
     _arcade_cache[id(graph)] = (graph, result)
     return result
@@ -506,9 +515,18 @@ def validate_fragments(mission, graph, journey):
         return False
     edges = {e['id']: e for e in graph['edges']}
     previous, end = None, 0
+    rescues=0
     for fragment in journey:
         if not isinstance(fragment, dict):
             return False
+        if fragment.get('type')=='rescue':
+            if mission.get('rescueAvailable') is False:return False
+            from .rescue import rescue_proof
+            proof=rescue_proof(fragment,edges,previous,end,mission['start']['node'],graph,mission.get('rescueWater',{}))
+            rescues+=1
+            if not proof or rescues>3:return False
+            previous,end,_=proof
+            continue
         edge = edges.get(fragment.get('edgeId')) if isinstance(fragment.get('edgeId'), str) else None
         a, b = fragment.get('start'), fragment.get('end')
         if not edge or any(type(n) not in (int, float) or not math.isfinite(n) for n in (a,b)):
@@ -525,18 +543,25 @@ def validate_fragments(mission, graph, journey):
             if not (same or join or reverse):
                 return False
         previous, end = edge, b
-    return end>=previous['length']-.02 and previous['to']==mission['destination']['node']
+    if end>=previous['length']-.02 and previous['to']==mission['destination']['node']:return True
+    if not mission.get('arrivalAccessEnabled'):return False
+    from .arrival import within_access
+    return (rescues>0 or sum(f['end']-f['start'] for f in journey if f.get('type')!='rescue')>1) and within_access(mission,graph,previous,end)
 
 
 @bp.post("/api/christmas/complete")
 def complete():
     from .campaign import arrival_payload
-    mission, graph, _, pack = active_scope()
+    mission, graph, directory, pack = active_scope()
     body = request.get_json(silent=True) or {}
     if pack is not None and mission is None:
         abort(400, "A mission id is required.")
     if isinstance(body, dict) and body.get("mode") == "arcade":
         graph = arcade_graph(graph)    # reversals on one-way roads are valid in Arcade driving
+    try:
+        water=graph.get('water') or json.loads((directory/'water.json').read_text(encoding='utf-8'))
+    except (FileNotFoundError,json.JSONDecodeError):water=None
+    mission={**mission,'rescueWater':water or {},'rescueAvailable':water is not None}
     if not isinstance(body, dict) or not (validate_fragments(mission, graph, body.get("journey")) if 'journey' in body else validate_journey(mission, graph, body.get("path"))):
         return jsonify({"error": "Drive along the connected roads to reach the destination."}), 400
     if pack is not None:

@@ -1,0 +1,66 @@
+{
+  "source": "https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf",
+  "license": "ODbL-1.0",
+  "attribution": "OpenStreetMap contributors / Geofabrik",
+  "origin": [
+    28,
+    -81
+  ],
+  "coverage": [
+    [
+      28.95,
+      -81.3,
+      18000
+    ],
+    [
+      29.18,
+      -81.04,
+      14000
+    ],
+    [
+      28.55,
+      -81.2,
+      6000
+    ],
+    [
+      28.37,
+      -81.52,
+      6000
+    ],
+    [
+      28.54,
+      -81.73,
+      7000
+    ],
+    [
+      28.04,
+      -82.42,
+      6000
+    ],
+    [
+      27.78,
+      -82.76,
+      11000
+    ],
+    [
+      25.96,
+      -80.24,
+      6000
+    ],
+    [
+      25.78,
+      -80.14,
+      7000
+    ],
+    [
+      25.77,
+      -80.19,
+      6000
+    ]
+  ],
+  "privateInputsUsed": false,
+  "nodes": 281374,
+  "edges": 589884,
+  "tileSpanMeters": 4096,
+  "tiles": 2381
+}

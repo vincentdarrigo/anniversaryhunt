@@ -1,12 +1,13 @@
 """Load the private campaign pack from host-provided secret files (never from Git).
 
-The pack is a gzip'd tar of one campaign directory, base64-encoded and split into
-`christmas-pack-*.b64` files (Render "Secret Files" are limited to 1 MB each). Built by
+The pack is an XZ (or legacy gzip) tar of one campaign directory, base64-encoded and split into
+`christmas-pack-*.b64` files (Render Secret Files have a COMBINED 1 MB limit). Built by
 tools/package_private_pack.py. Extraction is defensive: regular files only, no path escapes.
 """
 import base64
 import binascii
 import glob
+import hashlib
 import io
 import os
 import tarfile
@@ -42,7 +43,7 @@ def content_files():
 def extract(files, destination):
     try:
         raw = base64.b64decode(b"".join(Path(f).read_bytes().strip() for f in files), validate=True)
-        archive = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
+        archive = tarfile.open(fileobj=io.BytesIO(raw), mode="r:*")
     except (OSError, binascii.Error, tarfile.TarError) as error:
         raise PackError(f"Unreadable campaign pack: {error.__class__.__name__}") from None
     destination = Path(destination).resolve()
@@ -72,7 +73,7 @@ def prepare():
         return None
     root = Path(os.environ.get("CHRISTMAS_PACK_DIR") or Path(tempfile.gettempdir()) / "christmas-private")
     marker = root / ".extracted"
-    describe = lambda names: ",".join(f"{Path(f).name}:{Path(f).stat().st_size}" for f in names)
+    describe = lambda names: ",".join(f"{Path(f).name}:{hashlib.sha256(Path(f).read_bytes()).hexdigest()}" for f in names)
     signature = f"core={describe(core)};content={describe(content)}"
     if not (marker.exists() and marker.read_text() == signature):
         extract(core, root / "campaigns")

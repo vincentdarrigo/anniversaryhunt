@@ -83,7 +83,7 @@ def test_scan_endpoint_is_closed_without_authorisation(tmp_path):
 
 def test_water_endpoint_serves_the_overlay_or_an_empty_set(tmp_path):
     app = make_campaign(tmp_path); c = app.test_client()
-    assert c.get("/api/christmas/water?campaign=demo").json == {"schemaVersion": 1, "lines": [], "areas": []}
+    assert c.get("/api/christmas/water?campaign=demo").json == {"schemaVersion": 1, "lines": [], "areas": [],"available":False}
     (tmp_path / "campaigns" / "demo" / "water.json").write_text(json.dumps({"schemaVersion": 1, "lines": [[0, 0, 50, 50]], "areas": []}))
     assert c.get("/api/christmas/water?campaign=demo").json["lines"] == [[0, 0, 50, 50]]
 

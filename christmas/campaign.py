@@ -15,6 +15,7 @@ about the story; a mission only names a stop, so content can change without code
 import copy
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -57,18 +58,22 @@ def load_campaign(directory):
         if not ID.match(mission_id):
             raise CampaignError(f"Invalid mission id {mission_id!r}")
         content = read_json(directory / "missions" / f"{mission_id}.json")
-        stop = stops.get(content.get("stop"))
+        graph_key = content.get('graphKey','local')
+        chapter = campaign.get('chapters',{}).get(graph_key,{})
+        scoped_stops = geography.get('chapters',{}).get(graph_key,stops)
+        previous = scoped_stops.get(previous['id'],previous)
+        stop = scoped_stops.get(content.get("stop"))
         if stop is None:
             raise CampaignError(f"{mission_id} references an unknown stop")
         for label, item in (("start", previous), ("destination", stop)):
-            if item["node"] not in graph["nodes"]:
+            if graph_key=='local' and item["node"] not in graph["nodes"]:
                 raise CampaignError(f"{mission_id} {label} node is not in the graph")
         clue = content.get("clue", {})
         clue = {"text": clue} if isinstance(clue, str) else dict(clue)
         hint = content.get("hint", {})
         hint = {"text": hint} if isinstance(hint, str) else dict(hint)
         merged = {
-            "schemaVersion": 1, "graphVersion": version, "id": mission_id, "title": content.get("title", mission_id),
+            "schemaVersion": 1, "graphVersion": chapter.get('version',version), "graphKey":graph_key, "id": mission_id, "title": content.get("title", mission_id),
             "missionNumber": content.get("number", index), "campaignId": campaign["id"],
             "clue": clue.get("text", ""), "clueContent": clue, "hint": hint.get("text", ""), "hintContent": hint,
             "start": {"node": previous["node"], "road": previous.get("road", "Parking / access lane"), "stop": previous["id"]},
@@ -76,6 +81,7 @@ def load_campaign(directory):
                             "address": stop.get("address"), "road": stop.get("road"), "stop": stop["id"],
                             "status": stop.get("status", "provisional"), "verificationSource": stop.get("source")},
             "arrivalTolerance": content.get("arrivalTolerance", campaign.get("arrivalTolerance", 35)),
+            "arrivalAccessEnabled": content.get("forgivingArrival", True),
             "memoryReveal": content.get("arrivalMessage", ""), "reward": content.get("reward", ""),
             "scenes": content.get("scenes", {}), "flow": content.get("flow", {}), "reveal": content.get("reveal"),
             "placeholder": bool(content.get("placeholder", False)),
@@ -105,7 +111,12 @@ def future_hidden(pack, mission):
     """Destinations of later missions: Discovery World must never preview them."""
     ids = [m["id"] for m in pack["missions"]]
     later = pack["missions"][ids.index(mission["id"])+1:]
-    return [{"name": m["destination"]["name"], "point": m["destination"]["worldPoint"]} for m in later]
+    def origin(m):return pack['campaign'].get('chapters',{}).get(m.get('graphKey'),{}).get('origin',pack['graph'].get('origin',[0,0]))
+    target=origin(mission);result=[]
+    for m in later:
+        a,b=origin(m);x,z=m['destination']['worldPoint'];lat=a-z/111320;lng=b+x/(111320*math.cos(math.radians(a)))
+        result.append({'name':m['destination']['name'],'point':[(lng-target[1])*111320*math.cos(math.radians(target[0])),-(lat-target[0])*111320]})
+    return result
 
 
 def public_mission(pack, mission):
@@ -113,8 +124,13 @@ def public_mission(pack, mission):
     data = {k: mission[k] for k in ("id", "title", "missionNumber", "campaignId", "graphVersion", "start",
                                       "arrivalTolerance", "drivingDefaults", "transmission", "roadsideEvents",
                                       "placeholder", "clue", "hint")}
+    from .arrival import access_zone
+    from .chapters import mission_graph
+    graph=mission_graph(pack,mission)
+    data.update(graphKey=mission.get('graphKey','local'),origin=graph.get('origin',[0,0]))
+    if mission.get('arrivalAccessEnabled'):data['arrivalAccess']=access_zone(mission,graph)
     data.update(clueContent=mission["clueContent"], hintContent=mission["hintContent"],
-                arrivalNode=mission["destination"]["node"], arrivalPoint=pack["graph"]["nodes"][mission["destination"]["node"]],
+                arrivalNode=mission["destination"]["node"], arrivalPoint=graph["nodes"][mission["destination"]["node"]],
                 opening=resolve_scene(mission, "opening"), nextMission=mission["nextMission"])
     return data
 
@@ -130,4 +146,5 @@ def arrival_payload(pack, mission):
             "transition": resolve_scene(mission, "transition"),
             "campaignComplete": bool(final and campaign.get("complete", False)),
             "destination": {"node": mission["destination"]["node"], "point": mission["destination"]["worldPoint"],
-                            "stop": mission["destination"]["stop"], "name": mission["destination"]["name"]}}
+                            "stop": mission["destination"]["stop"], "name": mission["destination"]["name"],
+                            "origin":campaign.get('chapters',{}).get(mission.get('graphKey'),{}).get('origin',pack['graph'].get('origin',[0,0])),"graphKey":mission.get('graphKey','local')}}
