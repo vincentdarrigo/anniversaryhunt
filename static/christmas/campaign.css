@@ -70,7 +70,8 @@ body:has(#assist-chip:not([hidden])) #toast{display:none}
 body:has(#director-panel) .cartoon-stage{margin-top:calc(54px + env(safe-area-inset-top))}
 @media(max-width:700px){
   header{inset:calc(6px + env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) auto max(8px,env(safe-area-inset-left))}
-  .wordmark{display:none}.top-actions{gap:5px}.top-actions>button,.top-actions select{min-height:44px}
+  .wordmark{display:none}.top-actions{gap:4px}.top-actions>button,.top-actions select{min-height:44px;padding:0 8px}
+  #audio-mute{min-width:44px;font-size:16px}
   #metrics{top:calc(56px + env(safe-area-inset-top));left:8px;right:8px;padding:7px 10px}#metrics strong{font-size:16px}
   #imagery-status{top:calc(112px + env(safe-area-inset-top));left:8px;max-width:70vw}
   #dashboard{left:8px;top:calc(138px + env(safe-area-inset-top));bottom:auto;padding:7px 10px;max-width:90vw}

@@ -22,7 +22,7 @@ def local_access():
         return False
 
 
-RELEASE = "CH-14"
+RELEASE = "CH-15"
 
 
 def build_id():
@@ -350,7 +350,7 @@ def campaign_index():
     return jsonify({"id": c["id"], "title": c.get("title", "Christmas Hunt"), "missions": visible, "checkpoint": checkpoint,
                     "scope": "all" if len(visible) == len(pack["missions"]) else "story",
                     "start": {"name": pack["geography"]["stops"][c["startStop"]]["name"], "node": pack["geography"]["stops"][c["startStop"]]["node"]},
-                    "characters": c.get("characters", {}), "complete": bool(c.get("complete", False)),
+                    "characters": c.get("characters", {}), "audio": c.get("audio") or {}, "complete": bool(c.get("complete", False)),
                     "unlocks": c.get("unlocks", {}), "localOrigin":pack['graph'].get('origin',[0,0]), "version": 1, "build": build_id(),
                     # Director only (CH-13): stop names for the Cruise panel, so it need not load every mission to label its lists.
                     **({"titles": {m["id"]: m.get("title", "") for m in pack["missions"] if m["id"] in visible}} if director_authorized() else {})})

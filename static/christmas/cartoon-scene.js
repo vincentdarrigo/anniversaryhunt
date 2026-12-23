@@ -13,16 +13,19 @@ export function validCartoon(data){const s=data?.scene;return !!(s&&Array.isArra
 
 export class CartoonStage{
   // `root` is the <dialog id="cartoon-dialog">; `scope` is the campaign query appended to media URLs.
-  constructor(root,{scope='',store=localStorage}={}){
-    this.root=root;this.scope=scope;this.store=store;this.cache=new Map();this.active=false;this.cartoon=null;this.ended=false;this.speed=1;
+  constructor(root,{scope='',store=localStorage,audio=null}={}){
+    this.root=root;this.scope=scope;this.store=store;this.audio=audio;this.cache=new Map();this.active=false;this.cartoon=null;this.ended=false;this.speed=1;
     const q=s=>root.querySelector(s);
     this.el={stage:q('.cartoon-stage'),title:q('.cartoon-title'),play:q('.cartoon-play'),replay:q('.cartoon-replay'),skip:q('.cartoon-skip'),done:q('.cartoon-done'),sound:q('.cartoon-sound'),status:q('.cartoon-status')};
-    this.sfx=new Sfx();this.sfx.on=this.readSound();this.paintSound();
-    this.el.sound.onclick=()=>{this.sfx.on=!this.sfx.on;try{this.store.setItem(SOUND_KEY,this.sfx.on?'on':'off');}catch{}this.paintSound();};
+    this.sfx=new Sfx();
+    if(this.audio){this.audio.bindCartoonSfx(this.sfx);this.audio.onChange(()=>this.paintSound());}
+    else this.sfx.on=this.readSound();
+    this.paintSound();
+    this.el.sound.onclick=()=>{if(this.audio){this.audio.unlock();this.audio.toggleMute();}else{this.sfx.on=!this.sfx.on;try{this.store.setItem(SOUND_KEY,this.sfx.on?'on':'off');}catch{}}this.paintSound();};
     root.addEventListener('cancel',e=>e.preventDefault());
   }
   readSound(){try{return this.store.getItem(SOUND_KEY)!=='off';}catch{return true;}}
-  paintSound(){this.el.sound.textContent=this.sfx.on?'🔊':'🔇';this.el.sound.setAttribute('aria-label',this.sfx.on?'Sound on':'Sound off');this.el.sound.setAttribute('aria-pressed',String(this.sfx.on));}
+  paintSound(){const on=this.audio?!this.audio.settings.muted:this.sfx.on;this.el.sound.textContent=on?'🔊':'🔇';this.el.sound.setAttribute('aria-label',on?'Sound on':'Sound off');this.el.sound.setAttribute('aria-pressed',String(on));}
   url(src){if(!safeMedia(src))return null;return this.scope?`${src}${src.includes('?')?'&':'?'}${this.scope}`:src;}
   load(src){
     const u=this.url(src);if(!u)return Promise.reject(new Error('Not a campaign cartoon'));

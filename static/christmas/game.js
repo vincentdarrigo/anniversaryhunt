@@ -16,6 +16,7 @@ import * as Campaign from './campaign.js';
 import {DialoguePlayer} from './dialogue.js';
 import {CartoonStage} from './cartoon-scene.js';
 import {SessionLifecycle} from './session-lifecycle.js';
+import {AudioDirector} from './audio.js';
 
 const $=id=>document.getElementById(id),mi=value=>Number.isFinite(value)?`${(value/METERS_PER_MILE).toFixed(2)} mi`:'— mi';
 const time=value=>`${Math.floor(value/60)}:${String(Math.floor(value%60)).padStart(2,'0')}`;
@@ -26,14 +27,33 @@ const store=directorMode?{getItem:k=>localStorage.getItem('director:'+k),setItem
 let router=null,play={mode:'arcade',assistMiles:ASSIST_DEFAULT_MILES},timeScale=1;
 let drive,world,mission,graph,stick,director,records,legacyRecords,saveKey,runId,campaignKey,manualPaused=true,saveTimer=0,hudTimer=0,completionPending=false,started=false;
 let scans=Scans.newScans(),scanBusy=false,baseLocations=[],trailTimer=0;
-let campaign=null,progress=null,scope='',dialogue=null,cartoons=null,missionLoading=false;
+let campaign=null,progress=null,scope='',dialogue=null,cartoons=null,audio=null,missionLoading=false;
 let freeRoam=false;
 let lifecycle=null,lastFrame=null;
+function syncAudioTheme(){
+  if(!audio)return;
+  const isFinal=!!(campaign&&mission&&!mission.nextMission);
+  if(isFinal&&($('victory')?.open||$('cartoon-dialog')?.open||$('dialogue')?.open||completionPending)){audio.setTheme('finale');return;}
+  if($('cartoon-dialog')?.open){audio.setTheme('cartoon');return;}
+  if($('clue-panel')?.open){audio.setTheme('clue');return;}
+  if(started&&!paused()){audio.setTheme(world?.style==='discovery'?'discovery':'driving');return;}
+  if($('victory')?.open){audio.setTheme(isFinal?'finale':'clue');return;}
+  audio.setTheme(progress?.flags?.campaignComplete?'finale':'clue');
+}
+function paintAudioUi(){
+  if(!audio)return;
+  const s=audio.settings;
+  const btn=$('audio-mute');if(btn){btn.textContent=s.muted?'🔇':'🔊';btn.setAttribute('aria-label',s.muted?'Sound muted':'Sound on');btn.setAttribute('aria-pressed',String(s.muted));}
+  const mv=$('music-volume');if(mv)mv.value=String(Math.round(s.musicVolume*100));
+  const sv=$('sfx-volume');if(sv)sv.value=String(Math.round(s.sfxVolume*100));
+  const ms=$('audio-mute-setting');if(ms)ms.checked=!!s.muted;
+}
 function syncPresentation(){
-  if(document.hidden){cartoons?.suspend();dialogue?.suspend?.();}
+  if(document.hidden){cartoons?.suspend();dialogue?.suspend?.();audio?.suspend();}
   const story=!!document.querySelector('dialog[open]:not([data-nonblocking])')||completionPending||missionLoading||!started;
   const mode=story?'story':'driving';
   if(document.body.dataset.presentation!==mode){document.body.dataset.presentation=mode;if(story)clearInput();window.dispatchEvent(new CustomEvent('ch-presentation',{detail:{mode}}));}
+  syncAudioTheme();
   const resume=$('resume-session');if(resume){
     // Native modal dialogs are in the browser top layer: z-index cannot put an
     // external resume button above them. Keep its real touch target in that layer.
@@ -84,9 +104,12 @@ function notify(event){
   if(!drive)return;eventsLog.push({event,time:drive.clock});if(eventsLog.length>150)eventsLog.shift();
   const messages={safe_stop:'No obvious straight road ahead. Point toward a street to continue.',reverse_unavailable:'Realistic mode: one-way road. Keep going to the next legal turn.',reverse:'Turning around!',assist_started:'Driving there… tap Stop or use the stick to take over.',assist_arrived:'You’re here. Your turn to drive!',assist_cancelled:'You have the wheel.',detour_warning:'A scenic detour! Head back toward your best distance when you’re ready.',detour_recovered:'Back on track. Detour warning cleared.',life_lost:'One life spent on a long detour. This same detour won’t charge you again.',pursuit_started:'Raidermobile radio: “Bumbum, we’re on our way.”',player_caught:'Caught! Retry whenever you’re ready.'};
   if(messages[event])toast(messages[event]);
-  if(event==='rescue_started')toast('4WD: hold a direction slowly toward a nearby road. 15 seconds; barriers blocked.');
-  if(event==='rescue_reconnected')toast('Back on a road. Hold a direction to continue.');
+  if(event==='rescue_started'){toast('4WD: hold a direction slowly toward a nearby road. 15 seconds; barriers blocked.');audio?.playSfx('rescue_start');}
+  if(event==='rescue_reconnected'){toast('Back on a road. Hold a direction to continue.');audio?.playSfx('rescue_reconnect');}
   if(event==='rescue_recovered')toast('No road reached. Returned safely to the last road position.');
+  if(event==='detour_warning')audio?.playSfx('wrong_turn');
+  if(event==='detour_recovered')audio?.playSfx('detour_recovered');
+  if(event==='life_lost')audio?.playSfx('life_lost');
   if(event.startsWith('rescue_'))save();
   if(event==='assist_arrived'||event==='assist_cancelled')world?.setTarget(null);
   if(['detour_warning','detour_recovered','life_lost','lives_exhausted','pursuit_started','player_caught','road_segment'].includes(event))emit(event);
@@ -153,6 +176,8 @@ async function finish(){
   if(completionPending)return;completionPending=true;manualPaused=true;emit('mission_completion');
   try{
     const result=await fetchJson(url('/api/christmas/complete',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journey:drive.journey(),mode:play.mode})});
+    audio?.playSfx(result.campaignComplete?'finale_fanfare':'arrival');
+    if(result.campaignComplete)audio?.setTheme('finale');
     const run={id:runId,time:drive.elapsed,distance:drive.distance,lives:drive.detour.lives,hints:drive.hints,maxGearUsed:drive.maxGearUsed,at:new Date().toISOString()};
     const record=records.add(mission.id,drive.settings,run);
     drive.rescueCharges=3;scans=Scans.replenish(scans);world.trail.clear();saveScans();renderScans();
@@ -177,7 +202,7 @@ async function finish(){
     const checkpoint=campaign&&!next&&!result.campaignComplete?result.checkpoint:null,note=$('victory-checkpoint');note.hidden=!checkpoint;
     if(checkpoint){note.querySelector('strong').textContent=checkpoint.title||'To be continued';note.querySelector('span').textContent=checkpoint.text||'';}
     const again=$('victory-cartoon');again.hidden=!result.cartoon;again.onclick=async()=>{$('victory').close();await playCartoon(result.cartoon,null);$('victory').showModal();};
-    drive.rescueCharges=3;$('victory').showModal();if(progress?.flags.fastTravelUnlocked)$('fast-travel-btn').hidden=false;save();
+    drive.rescueCharges=3;$('victory').showModal();audio?.playSfx('reward');if(progress?.flags.fastTravelUnlocked)$('fast-travel-btn').hidden=false;save();
   }catch(error){console.error(error);toast('Arrival saved. Reload and Continue to retry the memory reveal.');}finally{completionPending=false;}
 }
 async function advance(nextId,transition){
@@ -255,7 +280,7 @@ async function doScan(){
     const result=await fetchJson(url('/api/christmas/scan',mission.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({point:drive.point,mode:play.mode})});
     const next=Scans.applyScan(scans,result);
     if(next===scans)throw new Error('empty');
-    scans=next;world.trail.set(scans.trail.points);saveScans();
+    scans=next;world.trail.set(scans.trail.points);saveScans();audio?.playSfx('scan_pulse');
     toast(`Scan complete — follow the neon trail. ${scans.charges} ${scans.charges===1?'scan':'scans'} left.`);
   }catch{toast('That scan couldn’t find a clear direction from here. No charge used.');}
   finally{scanBusy=false;renderScans();}
@@ -267,7 +292,7 @@ function keyboardVector(){const x=Number(keys.has('ArrowRight')||keys.has('d'))-
 function wireInput(){
   stick=new TouchStick($('joystick'),steer);
   $('rescue-btn').onclick=()=>{if(!paused()&&world.rescueWater){clearInput();drive.startRescue();renderHud();save();}};
-  const gear=value=>{if(drive.setGear(value)){if(!value)clearInput();renderHud();save();}};
+  const gear=value=>{if(drive.setGear(value)){audio?.playSfx('gear_shift',{gear:value});if(!value)clearInput();renderHud();save();}};
   for(const button of document.querySelectorAll('[data-gear]'))button.onclick=()=>gear(Number(button.dataset.gear));
   document.addEventListener('keydown',event=>{
     if(event.altKey||event.ctrlKey||event.metaKey||document.querySelector('dialog[open]:not([data-nonblocking])'))return;
@@ -282,12 +307,15 @@ function wireInput(){
     if(key==='Escape'&&!event.repeat)$('pause-btn').click();
   });
   document.addEventListener('keyup',event=>{const key=event.key.length===1?event.key.toLowerCase():event.key;if(keys.delete(key))keyboardVector();});
-  lifecycle=new SessionLifecycle({onSuspend:()=>{clearInput();lastFrame=null;cartoons?.suspend();dialogue?.suspend?.();renderHud();save();window.dispatchEvent(new CustomEvent('ch-lifecycle',{detail:{hidden:true}}));},
-    onReturn:()=>{lastFrame=null;world?.resize();renderHud();},onResume:()=>{lastFrame=null;clearInput();cartoons?.resumeFromSuspend();dialogue?.resume?.();renderHud();}});
+  lifecycle=new SessionLifecycle({onSuspend:()=>{clearInput();lastFrame=null;cartoons?.suspend();dialogue?.suspend?.();audio?.suspend();renderHud();save();window.dispatchEvent(new CustomEvent('ch-lifecycle',{detail:{hidden:true}}));},
+    onReturn:()=>{lastFrame=null;world?.resize();renderHud();},onResume:()=>{lastFrame=null;clearInput();audio?.unlock();audio?.resume();cartoons?.resumeFromSuspend();dialogue?.resume?.();renderHud();}});
   $('resume-session').onclick=()=>lifecycle.resume();
+  const unlockOnce=()=>{audio?.unlock();syncAudioTheme();};
   document.addEventListener('pointerdown',event=>{
+    unlockOnce();
     if(lifecycle.needsResume&&event.target.closest('#joystick,[data-gear],dialog button'))lifecycle.resume();
   },true);
+  document.addEventListener('keydown',unlockOnce,{once:true});
   new MutationObserver(syncPresentation).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
 }
 async function loadMission(id){
@@ -355,7 +383,13 @@ async function init(){
     scope=campaign?`campaign=${campaign.id}${everything?'&scope=all':''}`:'';
     graph=await fetchJson(url('/api/christmas/roads'));
     records=new PersonalRecords(store,'our_world:christmas:records:roadtrip:v1');legacyRecords=new PersonalRecords(store);
-    dialogue=new DialoguePlayer($('dialogue'),{scope});cartoons=new CartoonStage($('cartoon-dialog'),{scope,store});
+    audio=new AudioDirector({store,scope,tracks:campaign?.audio?.tracks});
+    audio.onChange(paintAudioUi);paintAudioUi();
+    if($('audio-mute'))$('audio-mute').onclick=()=>{audio.unlock();audio.toggleMute();};
+    if($('music-volume'))$('music-volume').oninput=e=>{audio.unlock();audio.setMusicVolume(Number(e.target.value)/100);};
+    if($('sfx-volume'))$('sfx-volume').oninput=e=>{audio.unlock();audio.setSfxVolume(Number(e.target.value)/100);};
+    if($('audio-mute-setting'))$('audio-mute-setting').onchange=e=>{audio.unlock();audio.setMuted(e.target.checked);};
+    dialogue=new DialoguePlayer($('dialogue'),{scope});cartoons=new CartoonStage($('cartoon-dialog'),{scope,store,audio});
     let first=null;
     if(campaign){progress=Campaign.load(store,campaign.id,campaign.missions);
       // Director Mode: ?stop=N starts at stop N, with the earlier stops marked complete in the SEPARATE director save only.
@@ -376,9 +410,9 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
       else if(campaign&&!(drive.distance>0)&&(mission.opening||mission.openingCartoon)&&!progress?.scenesSeen.includes(`${mission.id}:opening`))playOpening(`${mission.id}:opening`);   // never miss the story's beginning (a drive already under way has seen it)
       else toast('Welcome back. Hold toward a street to drive.');renderHud();};
     $('replay-intro').onclick=()=>{$('clue-panel').close();playOpening(null);};
-    $('clue-toggle').onclick=()=>{clearInput();$('clue-panel').hidden=false;$('clue-panel').showModal();$('clue-toggle').setAttribute('aria-expanded','true');};
+    $('clue-toggle').onclick=()=>{clearInput();audio?.unlock();audio?.playSfx('clue_open');$('clue-panel').hidden=false;$('clue-panel').showModal();$('clue-toggle').setAttribute('aria-expanded','true');syncAudioTheme();};
     $('clue-close').onclick=()=>$('clue-panel').close();$('clue-panel').addEventListener('close',()=>{$('clue-panel').hidden=true;$('clue-toggle').setAttribute('aria-expanded','false');clearInput();renderHud();});
-    $('hint-btn').onclick=()=>{$('hint-text').hidden=!$('hint-text').hidden;$('hint-text').textContent=mission.hint;if(!$('hint-text').hidden&&drive.hints===0){drive.hints=1;emit('hint_usage');save();}};
+    $('hint-btn').onclick=()=>{$('hint-text').hidden=!$('hint-text').hidden;$('hint-text').textContent=mission.hint;if(!$('hint-text').hidden){audio?.unlock();audio?.playSfx('hint_reveal');if(drive.hints===0){drive.hints=1;emit('hint_usage');save();}}};
     $('pause-btn').onclick=()=>{if(lifecycle?.needsResume){lifecycle.resume();return;}manualPaused=!manualPaused;clearInput();renderHud();save();};
     $('restart-btn').onclick=()=>{clearInput();$('restart-dialog').showModal();};$('cancel-restart').onclick=()=>$('restart-dialog').close();$('confirm-restart').onclick=restart;
     $('victory-restart').onclick=restart;$('caught-retry').onclick=restart;
@@ -404,6 +438,7 @@ first=Campaign.activeMissionId(progress,campaign.missions)||campaign.missions[ca
       cameraRotation:world.camera.quaternion.toArray(),northScreenAngle:world.screenAngle(0),eastScreenAngle:world.screenAngle(Math.PI/2),visualHeading:-world.car.rotation.y,
       scans:{charges:scans.charges,trail:scans.trail?{points:scans.trail.points.map(p=>[...p]),age:scans.trail.age,scale:scans.trail.scale}:null,drawn:!!world.trail?.active,busy:scanBusy},curHalf:world.curHalf,discoveryHalf:world.discovery.half,selectedPlace:world.discovery.selectedId,collection:storeGet(collectiblesKey)||{},gear:drive.gear,maxGearUsed:drive.maxGearUsed,gearMultipliers:[...drive.multipliers],discoveryIds:world.discovery.locations.map(p=>p.id),discoveryCenter:[...world.discovery.center],
       rescue:{charges:drive.rescueCharges,active:!!drive.rescue},aerialReady:[...world.aerialTiles.values()].filter(t=>t.mesh).length,
+      audio:audio?.state||null,
       options:drive.choices(drive.edge?.to||drive.node,drive.edge||drive.previous).map(e=>({id:e.id,angle:world.screenAngle(pointAt(e,0).heading)}))})});
     function frame(now){const dt=lastFrame===null?0:Math.max(0,Math.min(.05,(now-lastFrame)/1000));lastFrame=now;
       try{
